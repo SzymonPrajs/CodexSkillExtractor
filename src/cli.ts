@@ -29,7 +29,7 @@ import { summarizeCandidates, summarizeClusters, writeReport } from "./commands/
 import { computeDigestMetrics } from "./shared/metrics.js";
 import type { Candidate, Cluster } from "./shared/schema.js";
 import type { Manifest } from "./cache/types.js";
-import type { ScanStats } from "./scan/scan.js";
+import type { ScanResult, ScanStats } from "./scan/scan.js";
 
 const VERSION = "0.1.0";
 
@@ -88,9 +88,10 @@ function parseIgnorePaths(value: string): string[] {
 }
 
 function createReporterFromOptions(options: any) {
+  const noUi = Boolean(options.noUi || options.ui === false);
   const plain = Boolean(
     options.plain ||
-    options.noUi ||
+    noUi ||
     options.json ||
     options.verbose ||
     !process.stdout.isTTY
@@ -200,21 +201,28 @@ async function runScan(options: any) {
   }
 }
 
-async function buildDigests(options: any, reporter?: Reporter, parseLabel = "Parsing sessions"): Promise<DigestBuildResult> {
+async function buildDigests(
+  options: any,
+  reporter?: Reporter,
+  parseLabel = "Parsing sessions",
+  scanOverride?: ScanResult
+): Promise<DigestBuildResult> {
   const logger = createLogger({ verbose: options.verbose, json: options.json });
   const codexHome = resolveCodexHome(options.codexHome);
   if (options.resetCache) await resetCache(codexHome);
   const cache = getCache(codexHome);
-  const { manifest, stats: scanStats } = await scanSessions({
+  const scanResult = scanOverride ?? await scanSessions({
     codexHome,
     years: parseYears(options.years),
     since: options.since,
     until: options.until,
     ignorePaths: parseIgnorePaths(options.ignorePath)
   });
+  const { manifest, stats: scanStats } = scanResult;
   const previous = cache.readManifest();
   const diff = diffManifest(manifest, previous);
   const maxSessions = Number(options.maxSessions || 0);
+  const toProcess = maxSessions > 0 ? diff.newOrChanged.slice(0, maxSessions) : diff.newOrChanged;
 
   if (options.verbose || options.json) {
     logger.info(`Scan summary: ${Object.keys(manifest.entries).length} sessions, ${diff.newOrChanged.length} new/changed.`);
@@ -227,9 +235,20 @@ async function buildDigests(options: any, reporter?: Reporter, parseLabel = "Par
       newOrChanged: diff.newOrChanged.length,
       ignored
     });
+    reporter.info(`Source: ${path.join(codexHome, "sessions")}`);
+    if (options.ignorePath) reporter.info(`Ignore path contains: ${options.ignorePath}`);
+    if (options.ignoreContent) reporter.info("Ignore content: regex provided");
+    if (options.ignoreWorkdir) reporter.info(`Ignore workdir contains: ${options.ignoreWorkdir}`);
+    if (options.since || options.until) {
+      reporter.info(`Filter range: ${options.since || "start"} -> ${options.until || "now"}`);
+    }
+    if (maxSessions > 0) {
+      reporter.info(`Processing ${toProcess.length}/${diff.newOrChanged.length} new/changed sessions (limit ${maxSessions})`);
+    } else {
+      reporter.info(`Processing ${toProcess.length} new/changed sessions`);
+    }
     reporter.section("Stage progress");
   }
-  const toProcess = maxSessions > 0 ? diff.newOrChanged.slice(0, maxSessions) : diff.newOrChanged;
   if (options.verbose || options.json) logger.info(`Parsing ${toProcess.length} rollout files...`);
 
   const ignoreRegex = options.ignoreContent ? new RegExp(options.ignoreContent, "i") : null;
@@ -344,6 +363,11 @@ function formatCompact(value: number): string {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
+function truncateLabel(value: string, max = 48): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 3))}...`;
+}
+
 async function buildClusters(
   options: any,
   reporter?: Reporter,
@@ -376,7 +400,8 @@ async function buildClusters(
         ? `tokens ${formatCompact(p.estimatedTokensUsed)} / ${formatCompact(p.estimatedTokensUsed + p.budgetRemaining)}`
         : `tokens ${formatCompact(p.estimatedTokensUsed)} (est.)`;
       const extra = `calls ${p.calls}`;
-      progress?.update(p.processed, { detail: p.lastTitle, extra: `${tokenLabel} | ${extra}` });
+      const detail = p.lastTitle ? truncateLabel(p.lastTitle, 60) : undefined;
+      progress?.update(p.processed, { detail, extra: `${tokenLabel} | ${extra}` });
     }
   });
   progress?.stop(
@@ -408,32 +433,62 @@ async function buildClusters(
 
 async function runEndToEnd(options: any) {
   const reporter = createReporterFromOptions(options);
+  const scanResult = await scanSessions({
+    codexHome: resolveCodexHome(options.codexHome),
+    years: parseYears(options.years),
+    since: options.since,
+    until: options.until,
+    ignorePaths: parseIgnorePaths(options.ignorePath)
+  });
+  const hasDateRange = Boolean(scanResult.stats.minDate || scanResult.stats.maxDate);
   reporter.header({
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     engine: options.engine,
     codexHome: resolveCodexHome(options.codexHome),
-    years: parseYears(options.years),
-    since: options.since,
-    until: options.until
+    years: hasDateRange ? undefined : parseYears(options.years),
+    since: scanResult.stats.minDate || options.since,
+    until: scanResult.stats.maxDate || options.until
   });
+  reporter.section("Pipeline");
+  reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
+  reporter.info("[2/5] Extract candidates -> detect reusable patterns");
+  reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
+  reporter.info("[4/5] Cluster -> dedupe similar candidates");
+  reporter.info("[5/5] Review -> interactive selection + generation");
 
-  const digestResult = await buildDigests(options, reporter, "[1/5] Parsing sessions");
-  const digestMetrics = computeDigestMetrics(digestResult.cache.listDigests());
+  const digestResult = await buildDigests(options, reporter, "[1/5] Parsing sessions", scanResult);
+  const digests = digestResult.cache.listDigests();
+  const digestMetrics = computeDigestMetrics(digests);
   reporter.section("Session details");
   reporter.digestOverview({
-    turns: digestMetrics.userPrompts + digestMetrics.assistantSummaries + digestMetrics.assistantPlans,
-    userTurns: digestMetrics.userPrompts,
-    assistantTurns: digestMetrics.assistantSummaries,
-    planTurns: digestMetrics.assistantPlans,
+    userMessages: digestMetrics.userMessages,
+    assistantMessages: digestMetrics.assistantMessages,
+    assistantReasoning: digestMetrics.assistantReasoning,
     toolCalls: digestMetrics.toolCalls,
+    toolOutputs: digestMetrics.toolOutputs,
+    customToolCalls: digestMetrics.customToolCalls,
+    customToolOutputs: digestMetrics.customToolOutputs,
+    images: digestMetrics.images,
+    inputTextParts: digestMetrics.inputTextParts,
+    outputTextParts: digestMetrics.outputTextParts,
     tokens: {
       input: digestMetrics.tokens.input,
+      cachedInput: digestMetrics.tokens.cachedInput,
       output: digestMetrics.tokens.output,
       reasoning: digestMetrics.tokens.reasoning,
-      tool: digestMetrics.tokens.tool
+      tool: digestMetrics.tokens.tool,
+      total: digestMetrics.tokens.total
     }
   });
+  const missingStats = digests.filter((d) => !d.stats).length;
+  const missingTotals = digests.filter((d) => !d.totals || d.totals.totalTokens == null).length;
+  if (missingStats || missingTotals) {
+    reporter.warn(
+      `Metrics incomplete for ${missingStats || 0} sessions (stats) and ${missingTotals || 0} sessions (tokens). ` +
+      "Run with --reset-cache to recompute."
+    );
+  }
   if (digestResult.skippedContent || digestResult.skippedWorkdir) {
     reporter.info(`Ignored by filters: content ${digestResult.skippedContent} | workdir ${digestResult.skippedWorkdir}`);
   }
@@ -443,6 +498,7 @@ async function runEndToEnd(options: any) {
     reporter.info("Candidates are up to date.");
   }
   reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
+  reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
 
   const clusterResult = await buildClusters(
     options,

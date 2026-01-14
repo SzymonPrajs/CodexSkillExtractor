@@ -18,6 +18,8 @@ export type ScanStats = {
   ignoredDate: number;
   ignoredInvalidDate: number;
   included: number;
+  minDate?: string;
+  maxDate?: string;
 };
 
 export type ScanResult = {
@@ -62,7 +64,9 @@ export async function scanSessions(opts: ScanOptions): Promise<ScanResult> {
     ignoredPath: 0,
     ignoredDate: 0,
     ignoredInvalidDate: 0,
-    included: 0
+    included: 0,
+    minDate: undefined,
+    maxDate: undefined
   };
 
   for (const filePath of files) {
@@ -95,6 +99,8 @@ export async function scanSessions(opts: ScanOptions): Promise<ScanResult> {
       sessionId
     };
     stats.included += 1;
+    if (!stats.minDate || date < stats.minDate) stats.minDate = date;
+    if (!stats.maxDate || date > stats.maxDate) stats.maxDate = date;
   }
 
   return {

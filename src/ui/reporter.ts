@@ -18,6 +18,7 @@ export type HeaderInfo = {
   years?: number[];
   since?: string;
   until?: string;
+  rangeLabel?: string;
 };
 
 export type ScanOverview = {
@@ -27,16 +28,23 @@ export type ScanOverview = {
 };
 
 export type DigestOverview = {
-  turns: number;
-  userTurns: number;
-  assistantTurns: number;
-  planTurns: number;
+  userMessages: number;
+  assistantMessages: number;
+  assistantReasoning: number;
   toolCalls: number;
+  toolOutputs: number;
+  customToolCalls: number;
+  customToolOutputs: number;
+  images: number;
+  inputTextParts: number;
+  outputTextParts: number;
   tokens: {
     input: number;
+    cachedInput: number;
     output: number;
     reasoning: number;
     tool: number;
+    total: number;
   };
 };
 
@@ -121,9 +129,27 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
     const title = `${icon} Codex Skill Extractor`;
     const tagline = "Turn your Codex history into reusable skills & prompts";
     const config = `Model: ${info.model}  |  Reasoning: ${info.reasoningEffort}  |  Engine: ${info.engine}`;
-    const range = info.since || info.until || (info.years && info.years.length)
-      ? `Range: ${info.since || info.years?.join(",") || ""}${info.until ? ` → ${info.until}` : ""}`
-      : "";
+    let range = "";
+    if (info.rangeLabel) {
+      range = `Range: ${info.rangeLabel}`;
+    } else if (info.since || info.until) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (info.since && info.until) {
+        if (info.since === info.until) {
+          range = `Range: ${info.since}`;
+        } else if (info.until === today) {
+          range = `Range: ${info.since} -> today (${info.until})`;
+        } else {
+          range = `Range: ${info.since} -> ${info.until}`;
+        }
+      } else if (info.since) {
+        range = `Range: ${info.since} -> now`;
+      } else if (info.until) {
+        range = `Range: start -> ${info.until}`;
+      }
+    } else if (info.years && info.years.length) {
+      range = `Range: ${info.years.join(",")}`;
+    }
     const codexHome = info.codexHome ? `Codex: ${shortenPath(info.codexHome)}` : "";
 
     const lines = [color.bold(title), color.dim(tagline), color.dim(config)];
@@ -153,15 +179,25 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
   };
 
   const digestOverview = (overview: DigestOverview) => {
-    const turnsLine = `Turns: ${formatNumber(overview.turns)} (user ${formatNumber(overview.userTurns)} | assistant ${formatNumber(overview.assistantTurns)} | plans ${formatNumber(overview.planTurns)})  |  Tool calls: ${formatNumber(overview.toolCalls)}`;
-    const tokensVisible = overview.tokens.input + overview.tokens.output + overview.tokens.tool;
-    const tokenLine = `Tokens (visible): in ${formatTokens(overview.tokens.input)} | out ${formatTokens(overview.tokens.output)} | total ${formatTokens(tokensVisible)}`;
-    console.log(`  ${turnsLine}`);
-    console.log(`  ${tokenLine}`);
-    if (overview.tokens.reasoning > 0) {
-      console.log(`  Reasoning tokens: ${formatTokens(overview.tokens.reasoning)} (if recorded)`);
+    const totalTurns = overview.userMessages + overview.assistantMessages;
+    const messageLine = `Turns: ${formatNumber(totalTurns)} | user ${formatNumber(overview.userMessages)} | assistant ${formatNumber(overview.assistantMessages)} | reasoning ${formatNumber(overview.assistantReasoning)}`;
+    let toolLine = `Tool calls: ${formatNumber(overview.toolCalls)}`;
+    if (overview.toolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.toolOutputs)})`;
+    if (overview.customToolCalls > 0 || overview.customToolOutputs > 0) {
+      toolLine += ` | custom tools ${formatNumber(overview.customToolCalls)}`;
+      if (overview.customToolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.customToolOutputs)})`;
     }
-    console.log(`  ${color.dim("Notes: reasoning tokens are not consistently recorded in session logs.")}`);
+    const mediaLine = `Images: ${formatNumber(overview.images)} | Text parts: in ${formatNumber(overview.inputTextParts)} | out ${formatNumber(overview.outputTextParts)}`;
+    const tokenLine = `Tokens: input ${formatTokens(overview.tokens.input)} (cached ${formatTokens(overview.tokens.cachedInput)}) | output ${formatTokens(overview.tokens.output)} | reasoning ${formatTokens(overview.tokens.reasoning)} | total ${formatTokens(overview.tokens.total)}`;
+    console.log(`  ${messageLine}`);
+    console.log(`  ${toolLine}`);
+    console.log(`  ${mediaLine}`);
+    console.log(`  ${tokenLine}`);
+    if (overview.tokens.total === 0 && overview.tokens.input === 0 && overview.tokens.output === 0) {
+      console.log(`  ${color.dim("Notes: token counts missing in cache; rerun with --reset-cache to recompute.")}`);
+    } else {
+      console.log(`  ${color.dim("Notes: token and message counts are derived from session logs and may omit hidden/internal data.")}`);
+    }
   };
 
   const info = (message: string) => {

@@ -35,9 +35,23 @@ export const SessionDigestSchema = Type.Object({
   items: Type.Array(SessionItem),
   totals: Type.Optional(Type.Object({
     inputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
+    cachedInputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
     outputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
     reasoningTokens: Type.Optional(Type.Integer({ minimum: 0 })),
-    toolTokens: Type.Optional(Type.Integer({ minimum: 0 }))
+    toolTokens: Type.Optional(Type.Integer({ minimum: 0 })),
+    totalTokens: Type.Optional(Type.Integer({ minimum: 0 }))
+  }, { additionalProperties: false })),
+  stats: Type.Optional(Type.Object({
+    userMessages: Type.Optional(Type.Integer({ minimum: 0 })),
+    assistantMessages: Type.Optional(Type.Integer({ minimum: 0 })),
+    assistantReasoning: Type.Optional(Type.Integer({ minimum: 0 })),
+    toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+    toolOutputs: Type.Optional(Type.Integer({ minimum: 0 })),
+    customToolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+    customToolOutputs: Type.Optional(Type.Integer({ minimum: 0 })),
+    images: Type.Optional(Type.Integer({ minimum: 0 })),
+    inputTextParts: Type.Optional(Type.Integer({ minimum: 0 })),
+    outputTextParts: Type.Optional(Type.Integer({ minimum: 0 }))
   }, { additionalProperties: false }))
 }, { additionalProperties: false });
 
