@@ -1,13 +1,10 @@
-import { createRequire } from "node:module";
+import AjvModule from "ajv";
+import addFormatsModule from "ajv-formats";
 import type { ValidateFunction } from "ajv";
-import { TSchema } from "@sinclair/typebox";
+import type { TSchema } from "@sinclair/typebox";
 
-const require = createRequire(import.meta.url);
-const Ajv = require("ajv");
-const addFormats = require("ajv-formats");
-
-const ajv = new Ajv({ allErrors: true });
-addFormats(ajv);
+const ajv = new AjvModule.default({ allErrors: true });
+addFormatsModule.default(ajv);
 
 export function getValidator(schema: TSchema): ValidateFunction {
   return ajv.compile(schema);
