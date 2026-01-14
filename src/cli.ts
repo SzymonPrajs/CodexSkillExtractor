@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { cac } from "cac";
 import path from "node:path";
 import fs from "node:fs";
