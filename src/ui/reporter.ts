@@ -311,7 +311,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       const bar = `${"█".repeat(filled)}${"░".repeat(Math.max(0, barWidth - filled))}`;
       const line1 = `${color.cyan(label)} |${bar}| ${formatNumber(current)}/${formatNumber(total)}`;
       const lines = [line1];
-      if (detailText) lines.push(`  ${color.magenta("Now:")} ${detailText}`);
+      if (detailText) lines.push(`  ${color.magenta("Last:")} ${detailText}`);
       if (extraText) lines.push(`  ${color.dim(extraText)}`);
       spinner.text = lines.join("\n");
     };

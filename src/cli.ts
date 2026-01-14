@@ -356,6 +356,14 @@ function formatDurationSeconds(seconds: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function formatPacketRate(rate: number): string {
+  if (!(rate > 0)) return "0 pkt/s";
+  if (rate >= 1) return `${rate.toFixed(2)} pkt/s`;
+  const secondsPerPacket = 1 / rate;
+  const value = secondsPerPacket >= 10 ? String(Math.round(secondsPerPacket)) : secondsPerPacket.toFixed(1);
+  return `${value} s/pkt`;
+}
+
 function formatUserFacingError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (/401/.test(raw) || /unauthorized/i.test(raw)) {
@@ -652,11 +660,18 @@ async function mineCandidates(
         const rate = elapsed > 0 ? p.processed / elapsed : 0;
         const eta = rate > 0 ? (totalPackets - p.processed) / rate : 0;
         const etaLabel = p.processed < totalPackets ? `eta ${formatDurationSeconds(eta)}` : "eta 0:00";
-        const rateLabel = rate > 0 ? `${rate.toFixed(2)} pkt/s` : "0 pkt/s";
+        const rateLabel = formatPacketRate(rate);
         const tokenLabel = p.usage
           ? `tokens ${formatCompact(totals.total)} · calls ${p.calls} · ${rateLabel} · ${etaLabel}`
           : `calls ${p.calls} · ${rateLabel} · ${etaLabel}`;
-        const detail = p.suggestedTitles[0] ? truncateLabel(p.suggestedTitles[0], 60) : undefined;
+        const last = p.lastPacket;
+        let detail: string | undefined;
+        if (last) {
+          const top = last.topTitles.length
+            ? ` · top: ${last.topTitles.map((t) => `"${truncateLabel(t, 32)}"`).join(", ")}`
+            : "";
+          detail = `${last.candidateCount > 0 ? `+${last.candidateCount}` : "0"} candidates${top}`;
+        }
         progress?.update(p.processed, { detail, extra: tokenLabel });
       }
     });

@@ -172,6 +172,17 @@ export type MinePacketsStats = {
   usage: EngineUsage | null;
 };
 
+function uniqueInOrder(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of values) {
+    if (seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+  }
+  return out;
+}
+
 export async function mineCandidatesFromPackets(params: {
   engine: Engine;
   packets: Array<{ packetId: string; contents: string }>;
@@ -182,7 +193,14 @@ export async function mineCandidatesFromPackets(params: {
   writeCandidate: (candidate: Candidate) => void;
   readRefinement?: (candidateId: string, inputHash: string) => CandidateDraft | null;
   writeRefinement?: (candidateId: string, inputHash: string, draft: CandidateDraft, usage: EngineUsage | null) => void;
-  onProgress?: (p: { processed: number; total: number; calls: number; usage: EngineUsage | null; suggestedTitles: string[] }) => void;
+  onProgress?: (p: {
+    processed: number;
+    total: number;
+    calls: number;
+    usage: EngineUsage | null;
+    suggestedTitles: string[];
+    lastPacket?: { candidateCount: number; topTitles: string[] };
+  }) => void;
 }): Promise<{ candidates: Candidate[]; stats: MinePacketsStats }> {
   const allCandidates = new Map<string, Candidate>();
   let calls = 0;
@@ -196,13 +214,21 @@ export async function mineCandidatesFromPackets(params: {
         const cand = params.readCandidate(id);
         if (cand) allCandidates.set(cand.candidateId, cand);
       }
+      const packetCandidates = uniqueInOrder(cached.candidateIds)
+        .map((id) => allCandidates.get(id))
+        .filter(Boolean) as Candidate[];
+      const nonSkip = packetCandidates.filter((c) => c.classification !== "skip");
       processed += 1;
       params.onProgress?.({
         processed,
         total: params.packets.length,
         calls,
         usage,
-        suggestedTitles: Array.from(allCandidates.values()).slice(0, 3).map((c) => c.title)
+        suggestedTitles: Array.from(allCandidates.values()).slice(0, 3).map((c) => c.title),
+        lastPacket: {
+          candidateCount: nonSkip.length,
+          topTitles: nonSkip.slice(0, 2).map((c) => c.title)
+        }
       });
       continue;
     }
@@ -244,12 +270,23 @@ export async function mineCandidatesFromPackets(params: {
     }
 
     params.writePacketResult(packet.packetId, packetCandidateIds, run.usage);
+    const packetCandidates = uniqueInOrder(packetCandidateIds)
+      .map((id) => allCandidates.get(id))
+      .filter(Boolean) as Candidate[];
+    const nonSkip = packetCandidates.filter((c) => c.classification !== "skip");
     processed += 1;
-    const suggestedTitles = Array.from(allCandidates.values())
-      .filter((c) => c.classification !== "skip")
-      .slice(0, 3)
-      .map((c) => c.title);
-    params.onProgress?.({ processed, total: params.packets.length, calls, usage, suggestedTitles });
+    const suggestedTitles = Array.from(allCandidates.values()).slice(0, 3).map((c) => c.title);
+    params.onProgress?.({
+      processed,
+      total: params.packets.length,
+      calls,
+      usage,
+      suggestedTitles,
+      lastPacket: {
+        candidateCount: nonSkip.length,
+        topTitles: nonSkip.slice(0, 2).map((c) => c.title)
+      }
+    });
   }
 
   return {
