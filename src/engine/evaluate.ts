@@ -1,5 +1,6 @@
 import type { Engine } from "./types.js";
 import type { Cluster } from "../shared/schema.js";
+import { renderPromptFile } from "../shared/promptFiles.js";
 
 export type EvaluationResult = {
   clusterId: string;
@@ -11,7 +12,11 @@ export type EvaluationResult = {
 
 export async function evaluateSkill(engine: Engine, cluster: Cluster, skillName: string): Promise<EvaluationResult> {
   const testPrompt = cluster.canonical.intent || cluster.canonical.description || skillName;
-  const prompt = `You are evaluating a Codex skill.\n\nSkill name: ${skillName}\nSkill description: ${cluster.canonical.description}\n\nUser request: ${testPrompt}\n\nWould this skill be appropriate to trigger? Respond with a single word: yes or no.`;
+  const prompt = renderPromptFile("evaluate_skill.md", {
+    SKILL_NAME: skillName,
+    SKILL_DESCRIPTION: cluster.canonical.description || "",
+    USER_REQUEST: testPrompt
+  });
   const raw = await engine.run(prompt);
   const lower = raw.text.trim().toLowerCase();
   const result = lower.startsWith("y") ? "yes" : lower.startsWith("n") ? "no" : "unknown";

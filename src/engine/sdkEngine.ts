@@ -2,6 +2,7 @@ import type { Engine, EngineConfig, CanonicalizeOptions, EngineUsage, RunOptions
 import { buildCanonicalizationPrompt } from "./prompt.js";
 import { CanonicalResultSchema } from "../shared/schema.js";
 import { validateOrThrow } from "../shared/validate.js";
+import fs from "node:fs";
 
 function extractText(result: any): string {
   if (!result) return "";
@@ -58,12 +59,22 @@ export class SdkEngine implements Engine {
   }
 
   async run(prompt: string, options: RunOptions = {}): Promise<RunResult> {
-    const thread: any = await this.createThread();
-    const result = await thread.run(prompt, { outputSchema: options.outputSchema });
-    return {
-      text: extractText(result),
-      usage: extractUsage(result)
-    };
+    const previous = process.env.CODEX_HOME;
+    if (this.config.sdkCodexHome) {
+      fs.mkdirSync(this.config.sdkCodexHome, { recursive: true });
+      process.env.CODEX_HOME = this.config.sdkCodexHome;
+    }
+    try {
+      const thread: any = await this.createThread();
+      const result = await thread.run(prompt, { outputSchema: options.outputSchema });
+      return {
+        text: extractText(result),
+        usage: extractUsage(result)
+      };
+    } finally {
+      if (previous == null) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+    }
   }
 
   async canonicalize(options: CanonicalizeOptions) {

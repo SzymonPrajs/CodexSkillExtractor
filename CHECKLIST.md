@@ -58,7 +58,7 @@ Use this as the “source of truth” for implementation progress.
 ## MVP-2 — Cache foundation (JSON files default)
 
 - [x] Decide cache backend (default: file-based JSON); document rationale.
-- [x] Create cache directory under `${CODEX_HOME}/skill-extractor/`.
+- [x] Create cache directory under `${STATE_DIR}` (default: `~/.codex-skill-extractor`).
 - [x] Implement schema versioning/migrations strategy for cache.
 - [x] Set up runtime validation for cached objects (prefer TypeBox + Ajv so TS types + JSON Schema stay aligned).
 - [x] Store the rollout file manifest in cache keyed by a change detector (tuple or hash).
@@ -264,7 +264,7 @@ Use this as the “source of truth” for implementation progress.
   - [x] scan → digest → candidates → canonicalize → cluster → interactive UI → generate/install
 - [x] Add `--dry-run` mode that never writes skills/prompts.
 - [x] Add `--max-sessions` and `--max-tokens` guardrails.
-- [x] Add deterministic reporting output (e.g., `${CODEX_HOME}/skill-extractor/reports/...`).
+- [x] Add deterministic reporting output (e.g., `${STATE_DIR}/reports/<profile-id>/...`).
 - [x] Add a single interactive “do it all” entrypoint command (e.g., `extract_codex_skills`) as the primary UX path, with aliases for `npx` and `npm run`.
 
 **Definition of done:** Running `npx codex-skill-extractor` completes an end-to-end experience for a small sample.

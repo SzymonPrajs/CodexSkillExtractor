@@ -1,4 +1,5 @@
 import type { HeuristicCandidate, SessionDigest } from "../shared/schema.js";
+import { renderPromptFile } from "../shared/promptFiles.js";
 
 export function buildCanonicalizationPrompt(candidate: HeuristicCandidate, context?: { digest?: SessionDigest }): string {
   const evidence = candidate.evidence
@@ -11,5 +12,11 @@ export function buildCanonicalizationPrompt(candidate: HeuristicCandidate, conte
         .join("\n")
     : "";
 
-  return `You are helping create reusable Codex skills or prompts.\n\nCandidate:\n- kindHint: ${candidate.kindHint}\n- titleHint: ${candidate.titleHint}\n- signals: ${JSON.stringify(candidate.signals)}\n\nEvidence:\n${evidence}\n\nContext (thin digest):\n${digestWindow}\n\nReturn ONLY valid JSON with this shape:\n{\n  \"classification\": \"skill\" | \"prompt\" | \"skip\",\n  \"title\": string,\n  \"description\": string,\n  \"intent\": string,\n  \"triggerHints\": string[],\n  \"inputs\": string[],\n  \"outputs\": string[],\n  \"limitations\": string[]\n}\n\nIf you are unsure, choose \"skip\". Keep title and description short and discriminative.`;
+  return renderPromptFile("canonicalize.md", {
+    KIND_HINT: String(candidate.kindHint || ""),
+    TITLE_HINT: String(candidate.titleHint || ""),
+    SIGNALS_JSON: JSON.stringify(candidate.signals ?? {}),
+    EVIDENCE_BLOCK: evidence || "(none)",
+    DIGEST_WINDOW: digestWindow || "(none)"
+  });
 }

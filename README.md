@@ -37,6 +37,8 @@ npm run extract_codex_skills
 ## Key flags
 
 - `--codex-home <path>`: override `~/.codex`
+- `--state-dir <path>`: where to store cache + reports (default `~/.codex-skill-extractor`)
+  - env alternative: `CODEX_SKILL_EXTRACTOR_HOME`
 - `--years 2025,2026`: restrict scan years
 - `--since/--until`: restrict by date
 - `--model <name>` / `--reasoning-effort low|medium|high`
@@ -67,6 +69,7 @@ This tool reads **local** Codex session logs from your machine. By default it:
 - redacts common secrets and emails before storing digests
 - supports URL redaction with `--redact-urls`
 - lets you ignore sessions by path/content/working directory
+- writes cache + reports to `~/.codex-skill-extractor` (outside `~/.codex`) to keep your Codex home clean
 
 **What files are read**
 
@@ -86,12 +89,12 @@ If a mined candidate requests more context, an optional deep-dive step may send 
 - Prompts:
   - `~/.codex/prompts/<prompt-name>.md`
 - Cache:
-  - `~/.codex/skill-extractor/cache/*`
+  - `~/.codex-skill-extractor/cache/<profile-id>/*`
     - `digests/` — `SessionDigest` (thin parsed index)
     - `synopses/` — `SessionSynopsis` (compressed input for mining)
     - `packets/` — `CorpusPacket` content + metadata
     - `mining/` — per-packet mining results + indices
 - Reports:
-  - `~/.codex/skill-extractor/reports/run-*.json`
+  - `~/.codex-skill-extractor/reports/<profile-id>/run-*.json`
 
 Restart Codex after generating skills or prompts so it picks them up.

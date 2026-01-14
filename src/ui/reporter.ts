@@ -1,7 +1,6 @@
 import boxen from "boxen";
 import { bold, cyan, dim, green, magenta, yellow } from "colorette";
 import ora from "ora";
-import { SingleBar, Presets } from "cli-progress";
 import os from "node:os";
 
 export type ReporterOptions = {
@@ -15,6 +14,8 @@ export type HeaderInfo = {
   reasoningEffort: string;
   engine: string;
   codexHome?: string;
+  stateDir?: string;
+  cacheDir?: string;
   years?: number[];
   since?: string;
   until?: string;
@@ -64,11 +65,13 @@ export type ProgressExtras = {
 export type ProgressHandle = {
   update: (value: number, extras?: ProgressExtras) => void;
   stop: (summary?: string) => void;
+  fail: (summary?: string) => void;
 };
 
 export type SpinnerHandle = {
   succeed: (text?: string) => void;
   fail: (text?: string) => void;
+  update: (text: string) => void;
   stop: (text?: string) => void;
 };
 
@@ -147,7 +150,8 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
               emitJson("progress", { stage: label, value, total, ...extras });
             }
           },
-          stop: (summary) => emitJson("progress_end", { stage: label, total, summary })
+          stop: (summary) => emitJson("progress_end", { stage: label, total, summary, status: "ok" }),
+          fail: (summary) => emitJson("progress_end", { stage: label, total, summary, status: "error" })
         };
       },
       startSpinner: (label) => {
@@ -155,6 +159,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
         return {
           succeed: (text) => emitJson("spinner_end", { label, status: "ok", text }),
           fail: (text) => emitJson("spinner_end", { label, status: "error", text }),
+          update: (text) => emitJson("spinner_update", { label, text }),
           stop: (text) => emitJson("spinner_end", { label, status: "stop", text })
         };
       },
@@ -164,7 +169,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
   }
 
   const header = (info: HeaderInfo) => {
-    const icon = "*";
+    const icon = "⌁";
     const title = `${icon} Codex Skill Extractor`;
     const tagline = "Turn your Codex history into reusable skills & prompts";
     const config = `Model: ${info.model}  |  Reasoning: ${info.reasoningEffort}  |  Engine: ${info.engine}`;
@@ -190,10 +195,14 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       range = `Range: ${info.years.join(",")}`;
     }
     const codexHome = info.codexHome ? `Codex: ${shortenPath(info.codexHome)}` : "";
+    const stateDir = info.stateDir ? `State: ${shortenPath(info.stateDir)}` : "";
+    const cacheDir = info.cacheDir ? `Cache: ${shortenPath(info.cacheDir)}` : "";
 
     const lines = [color.bold(title), color.dim(tagline), color.dim(config)];
     if (range) lines.push(color.dim(range));
     if (codexHome) lines.push(color.dim(codexHome));
+    if (stateDir) lines.push(color.dim(stateDir));
+    if (cacheDir) lines.push(color.dim(cacheDir));
 
     if (isFancy) {
       console.log(
@@ -220,26 +229,43 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
     console.log(`  ${line}`);
   };
 
+  const formatRow = (label: string, value: string, width = 12) => {
+    const padded = `${label}:`.padEnd(width);
+    return `${color.dim(padded)} ${value}`;
+  };
+
   const digestOverview = (overview: DigestOverview) => {
     const totalTurns = overview.userMessages + overview.assistantMessages;
-    const messageLine = `Turns: ${formatNumber(totalTurns)} | user ${formatNumber(overview.userMessages)} | assistant ${formatNumber(overview.assistantMessages)} | reasoning items ${formatNumber(overview.assistantReasoning)}`;
-    let toolLine = `Tool calls: ${formatNumber(overview.toolCalls)}`;
-    if (overview.toolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.toolOutputs)})`;
-    if (overview.customToolCalls > 0 || overview.customToolOutputs > 0) {
-      toolLine += ` | custom tools ${formatNumber(overview.customToolCalls)}`;
-      if (overview.customToolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.customToolOutputs)})`;
+
+    const turnsValue = `${color.bold(formatNumber(totalTurns))} (user ${formatNumber(overview.userMessages)} · assistant ${formatNumber(overview.assistantMessages)})`;
+    const reasoningValue = `${formatNumber(overview.assistantReasoning)} items · ${formatTokens(overview.tokens.reasoning)} tokens`;
+
+    const toolParts: string[] = [];
+    if (overview.toolCalls > 0) {
+      toolParts.push(`${formatNumber(overview.toolCalls)} calls`);
+      if (overview.toolOutputs > 0) toolParts.push(`${formatNumber(overview.toolOutputs)} outputs`);
     }
-    const mediaLine = `Images: ${formatNumber(overview.images)} | Text parts: in ${formatNumber(overview.inputTextParts)} | out ${formatNumber(overview.outputTextParts)}`;
-    const tokenLine = `Tokens: input ${formatTokens(overview.tokens.input)} (cached ${formatTokens(overview.tokens.cachedInput)}) | output ${formatTokens(overview.tokens.output)} | reasoning ${formatTokens(overview.tokens.reasoning)} | tool ${formatTokens(overview.tokens.tool)} | total ${formatTokens(overview.tokens.total)}`;
-    console.log(`  ${messageLine}`);
-    console.log(`  ${toolLine}`);
-    console.log(`  ${mediaLine}`);
-    console.log(`  ${tokenLine}`);
-    if (overview.tokens.total === 0 && overview.tokens.input === 0 && overview.tokens.output === 0) {
-      console.log(`  ${color.dim("Notes: token counts missing in cache; rerun with --reset-cache to recompute.")}`);
-    } else {
-      console.log(`  ${color.dim("Notes: token and message counts are derived from session logs and may omit hidden/internal data.")}`);
+    if (overview.customToolCalls > 0) {
+      toolParts.push(`${formatNumber(overview.customToolCalls)} custom`);
+      if (overview.customToolOutputs > 0) toolParts.push(`${formatNumber(overview.customToolOutputs)} custom outputs`);
     }
+
+    const mediaParts: string[] = [];
+    if (overview.images > 0) mediaParts.push(`${formatNumber(overview.images)} images`);
+    mediaParts.push(`text parts in ${formatNumber(overview.inputTextParts)} · out ${formatNumber(overview.outputTextParts)}`);
+
+    const tokensParts: string[] = [];
+    tokensParts.push(`total ${color.bold(formatTokens(overview.tokens.total))}`);
+    tokensParts.push(`input ${formatTokens(overview.tokens.input)} (cached ${formatTokens(overview.tokens.cachedInput)})`);
+    tokensParts.push(`generated ${formatTokens(overview.tokens.output)}`);
+    if (overview.tokens.tool > 0) tokensParts.push(`tool ${formatTokens(overview.tokens.tool)}`);
+
+    console.log(`  ${formatRow("Turns", turnsValue)}`);
+    console.log(`  ${formatRow("Reasoning", reasoningValue)}`);
+    if (toolParts.length) console.log(`  ${formatRow("Tools", toolParts.join(" · "))}`);
+    if (mediaParts.length) console.log(`  ${formatRow("Media", mediaParts.join(" · "))}`);
+    console.log(`  ${formatRow("Tokens", tokensParts.join(" · "))}`);
+    console.log(`  ${color.dim("Note: counts are derived from Codex session logs and may omit hidden/internal data.")}`);
   };
 
   const info = (message: string) => {
@@ -267,32 +293,53 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
         },
         stop: (summary) => {
           if (summary) console.log(`  ${summary}`);
+        },
+        fail: (summary) => {
+          if (summary) console.log(`  ${summary}`);
         }
       };
     }
 
-    const bar = new SingleBar({
-      format: `${color.cyan("{stage}")} |{bar}| {value}/{total} {extra}`,
-      barCompleteChar: "#",
-      barIncompleteChar: "-",
-      hideCursor: true,
-      forceRedraw: true,
-      clearOnComplete: false,
-      stopOnComplete: false,
-      fps: 8
-    }, Presets.shades_classic);
+    const barWidth = 40;
+    let current = 0;
+    let detailText = "";
+    let extraText = "";
 
-    bar.start(total, 0, { stage: label, extra: "" });
+    const render = () => {
+      const ratio = total > 0 ? Math.max(0, Math.min(1, current / total)) : 0;
+      const filled = Math.round(ratio * barWidth);
+      const bar = `${"█".repeat(filled)}${"░".repeat(Math.max(0, barWidth - filled))}`;
+      const line1 = `${color.cyan(label)} |${bar}| ${formatNumber(current)}/${formatNumber(total)}`;
+      const lines = [line1];
+      if (detailText) lines.push(`  ${color.magenta("Now:")} ${detailText}`);
+      if (extraText) lines.push(`  ${color.dim(extraText)}`);
+      spinner.text = lines.join("\n");
+    };
+
+    const spinner = ora({
+      text: "",
+      spinner: {
+        interval: 80,
+        frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+      }
+    }).start();
+
+    render();
+
     return {
       update: (value, extras) => {
-        const detail = extras?.detail ? `| ${extras.detail} ` : "";
-        const extra = extras?.extra ? `${extras.extra}` : "";
-        const composed = `${detail}${extra}`.trim();
-        bar.update(value, { stage: label, extra: composed ? ` ${composed}` : "" });
+        current = Math.max(0, Math.min(total, value));
+        detailText = extras?.detail ? String(extras.detail) : "";
+        extraText = extras?.extra ? String(extras.extra) : "";
+        render();
       },
       stop: (summary) => {
-        bar.stop();
-        if (summary) console.log(`  ${summary}`);
+        current = total;
+        render();
+        spinner.succeed(summary || label);
+      },
+      fail: (summary) => {
+        spinner.fail(summary || label);
       }
     };
   };
@@ -303,6 +350,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       return {
         succeed: (text) => { if (text) console.log(`  ${text}`); },
         fail: (text) => { if (text) console.log(`  ${text}`); },
+        update: () => {},
         stop: (text) => { if (text) console.log(`  ${text}`); }
       };
     }
@@ -310,12 +358,13 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       text: label,
       spinner: {
         interval: 80,
-        frames: ["-", "\\", "|", "/"]
+        frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
       }
     }).start();
     return {
       succeed: (text) => spinner.succeed(text || label),
       fail: (text) => spinner.fail(text || label),
+      update: (text) => { spinner.text = text; },
       stop: (text) => spinner.stopAndPersist({ text: text || label })
     };
   };

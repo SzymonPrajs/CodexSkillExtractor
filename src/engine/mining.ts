@@ -4,6 +4,7 @@ import { validateOrThrow } from "../shared/validate.js";
 import type { Candidate, Cluster, SessionDigest, SessionSynopsis } from "../shared/schema.js";
 import { CandidateSchema, ClusterSchema, EvidenceSchema } from "../shared/schema.js";
 import type { Engine, EngineUsage } from "./types.js";
+import { renderPromptFile } from "../shared/promptFiles.js";
 
 function parseJsonSafe(text: string): any {
   try {
@@ -118,58 +119,22 @@ function toCandidate(draft: CandidateDraft): Candidate {
 }
 
 function buildMiningPrompt(packetContents: string): string {
-  return [
-    "You are mining reusable Codex skills and custom prompts from compressed Codex session synopses.",
-    "",
-    "Instructions:",
-    "- Propose reusable patterns only (skills/prompts). Skip one-offs.",
-    "- Prefer skills when the behavior should be auto-selected; prefer prompts when it should be invoked explicitly.",
-    "- Cite supporting sessions by id and rollout path.",
-    "- Include 1–3 short evidence quotes per candidate when possible.",
-    "- Return concise, discriminative titles and descriptions.",
-    "- Output must include ALL fields defined by the schema. Use empty arrays when none; use needsMoreContext=false when not requesting more context.",
-    "- DO NOT use tools. DO NOT include any additional text. Output JSON only.",
-    "",
-    "Corpus packet:",
-    packetContents
-  ].join("\n");
+  return renderPromptFile("mining_map.md", {
+    PACKET_CONTENTS: packetContents
+  });
 }
 
 function buildRefinePrompt(candidate: CandidateDraft, context: string): string {
-  return [
-    "You are refining a mined candidate for a reusable Codex skill or prompt.",
-    "",
-    "Given the candidate draft and extra context excerpts, improve title/description/intent/triggers and adjust classification if needed.",
-    "- Keep it focused and reusable.",
-    "- Keep title and description short and discriminative.",
-    "- Preserve supportingSessions and add/adjust evidenceQuotes if the context provides better ones.",
-    "- If this is not reusable, set classification to \"skip\".",
-    "- Output must include ALL fields defined by the schema. Use empty arrays when none; use needsMoreContext=false when done.",
-    "- DO NOT use tools. Output JSON only.",
-    "",
-    "Candidate draft JSON:",
-    JSON.stringify(candidate, null, 2),
-    "",
-    "Extra context:",
-    context
-  ].join("\n");
+  return renderPromptFile("mining_refine.md", {
+    CANDIDATE_JSON: JSON.stringify(candidate, null, 2),
+    CONTEXT: context
+  });
 }
 
 function buildReducePrompt(candidates: Array<Pick<Candidate, "candidateId" | "classification" | "title" | "description" | "intent" | "supportingSessions">>): string {
-  return [
-    "You are consolidating mined candidates into deduped clusters for Codex skills/prompts.",
-    "",
-    "Task:",
-    "- Merge duplicates across candidates.",
-    "- Split overly broad candidates if they contain multiple distinct intents.",
-    "- Output clusters with canonical summaries and memberCandidateIds.",
-    "- recommendedOutput should match the canonical classification (skill|prompt|skip).",
-    "- Output must include ALL fields defined by the schema. Use empty arrays when none.",
-    "- DO NOT use tools. Output JSON only.",
-    "",
-    "Candidates JSON:",
-    JSON.stringify({ candidates }, null, 2)
-  ].join("\n");
+  return renderPromptFile("mining_reduce.md", {
+    CANDIDATES_JSON: JSON.stringify({ candidates }, null, 2)
+  });
 }
 
 function buildDeepDiveContext(

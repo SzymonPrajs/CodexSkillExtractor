@@ -3,6 +3,7 @@ import type { HeuristicCandidate, CanonicalResult, SessionDigest } from "../shar
 export type EngineConfig = {
   model: string;
   reasoningEffort: "minimal" | "low" | "medium" | "high" | "xhigh";
+  sdkCodexHome?: string;
 };
 
 export type CanonicalizeOptions = {

@@ -5,6 +5,7 @@ export default defineConfig({
   format: ["esm"],
   sourcemap: true,
   clean: true,
+  onSuccess: "node scripts/copyPrompts.js",
   banner: {
     js: "#!/usr/bin/env node"
   }

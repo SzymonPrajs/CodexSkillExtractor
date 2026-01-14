@@ -557,7 +557,7 @@ This should remain the **primary** path for typical usage, while other subcomman
 
    * Write selected skills to `.codex/skills/…` (repo) or `~/.codex/skills/…` (user)
    * Write prompts to `~/.codex/prompts/…`
-   * Optionally create a “report” file: `.codex/skill-extractor/report.md`
+   * Write a run report to `${STATE_DIR}/reports/<profile-id>/run-*.json` (and optionally add a repo-local Markdown summary later)
 
 5. **Done + next steps**
 
@@ -733,25 +733,32 @@ Persist this manifest into cache (Stage 2).
 
 Recommended:
 
-* `${CODEX_HOME}/skill-extractor/`
+* `${STATE_DIR}` (default: `~/.codex-skill-extractor`)
 
   * `cache/` (recommended; file-based JSON cache)
   * `reports/` (optional)
+  * `sdk-codex-home/` (optional; used only to keep the extractor’s own Codex SDK sessions out of your main `~/.codex/sessions`)
 
 Recommended JSON cache layout (fast enough, easy to inspect, no DB required):
 
-* `${CODEX_HOME}/skill-extractor/cache/meta.json` (schema versions, generator version)
-* `${CODEX_HOME}/skill-extractor/cache/manifest.json` (rollout file manifest + change keys)
-* `${CODEX_HOME}/skill-extractor/cache/digests/<rollout_file_key>.json` (SessionDigest)
-* `${CODEX_HOME}/skill-extractor/cache/candidates/<candidateId>.json` (Candidate)
-* `${CODEX_HOME}/skill-extractor/cache/clusters/<clusterId>.json` (Cluster)
-* `${CODEX_HOME}/skill-extractor/cache/ui-state.json` (optional; last filters/decisions)
+* `${STATE_DIR}/cache/<profile-id>/meta.json` (schema versions, generator version)
+* `${STATE_DIR}/cache/<profile-id>/manifest.json` (rollout file manifest + change keys)
+* `${STATE_DIR}/cache/<profile-id>/digests/<rollout_file_key>.json` (SessionDigest)
+* `${STATE_DIR}/cache/<profile-id>/synopses/<rollout_file_key>.json` (SessionSynopsis)
+* `${STATE_DIR}/cache/<profile-id>/packets/<packetId>.md|.json` (CorpusPacket content + metadata)
+* `${STATE_DIR}/cache/<profile-id>/mining/…` (per-packet mining results + refinement cache)
+* `${STATE_DIR}/cache/<profile-id>/candidates/<candidateId>.json` (Candidate)
+* `${STATE_DIR}/cache/<profile-id>/clusters/<clusterId>.json` (Cluster)
+* `${STATE_DIR}/cache/<profile-id>/ui-state.json` (optional; last filters/decisions)
+* `${STATE_DIR}/reports/<profile-id>/run-*.json` (run reports)
 
 Implementation notes:
 
 * write files atomically (tmp file + rename) to avoid corruption on crash
 * shard large directories if needed (e.g., `digests/ab/<key>.json`)
 * keep small “index” files (like `candidates.index.json`) if UI needs fast listing without scanning all objects
+
+`<profile-id>` should be stable per scanned Codex home (e.g., `sha1(codexHome).slice(0, 12)`) so multiple Codex homes don’t collide.
 
 Why not JSONL for the cache?
 

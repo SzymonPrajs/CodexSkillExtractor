@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { execa } from "execa";
 import os from "node:os";
 import { createLogger } from "./shared/logger.js";
-import { getCodexPaths, resolveCodexHome, ensureDir } from "./shared/paths.js";
+import { getCodexPaths, getExtractorPaths, getExtractorProfilePaths, resolveCodexHome, resolveStateDir, ensureDir } from "./shared/paths.js";
 import { validateOrThrow } from "./shared/validate.js";
 import { scanSessions } from "./scan/scan.js";
 import { diffManifest } from "./scan/manifest.js";
@@ -50,6 +50,7 @@ process.on("uncaughtException", (err) => {
 });
 
 cli.option("--codex-home <path>", "Override Codex home directory");
+cli.option("--state-dir <path>", "Where to store cache/reports (default: ~/.codex-skill-extractor)");
 cli.option("--years <years>", "Comma-separated years", { default: "2025,2026" });
 cli.option("--since <date>", "Only scan sessions on/after date (YYYY-MM-DD)");
 cli.option("--until <date>", "Only scan sessions on/before date (YYYY-MM-DD)");
@@ -137,22 +138,23 @@ type ClusterBuildResult = CandidateBuildResult & {
   };
 };
 
-function getCache(codexHome: string): FileCache {
-  const paths = getCodexPaths(codexHome);
+function getCache(codexHome: string, stateDir: string): FileCache {
+  const paths = getExtractorProfilePaths(stateDir, codexHome);
   const cache = new FileCache(paths.cacheDir);
   cache.init(VERSION);
   return cache;
 }
 
-async function resetCache(codexHome: string): Promise<void> {
-  const paths = getCodexPaths(codexHome);
+async function resetCache(codexHome: string, stateDir: string): Promise<void> {
+  const paths = getExtractorProfilePaths(stateDir, codexHome);
   if (fs.existsSync(paths.cacheDir)) {
     fs.rmSync(paths.cacheDir, { recursive: true, force: true });
   }
 }
 
-async function runSelfCheck(codexHome: string, reporter?: Reporter) {
+async function runSelfCheck(codexHome: string, stateDir: string, reporter?: Reporter) {
   const paths = getCodexPaths(codexHome);
+  const state = getExtractorProfilePaths(stateDir, codexHome);
   if (!fs.existsSync(paths.codexHome)) {
     throw new Error(`Codex home not found: ${paths.codexHome}`);
   }
@@ -165,8 +167,9 @@ async function runSelfCheck(codexHome: string, reporter?: Reporter) {
     if (reporter) reporter.warn("codex binary not found in PATH. Engine calls may fail.");
     else console.warn("codex binary not found in PATH. Engine calls may fail.");
   }
-  ensureDir(paths.cacheDir);
-  ensureDir(paths.reportsDir);
+  ensureDir(state.cacheDir);
+  ensureDir(state.reportsDir);
+  ensureDir(state.sdkCodexHome);
   if (reporter) reporter.info("Self-check OK.");
   else console.log("Self-check OK.");
 }
@@ -175,8 +178,9 @@ async function runScan(options: any) {
   const reporter = createReporterFromOptions(options);
   const logger = createLogger({ verbose: options.verbose, json: options.json });
   const codexHome = resolveCodexHome(options.codexHome);
-  if (options.resetCache) await resetCache(codexHome);
-  const cache = getCache(codexHome);
+  const stateDir = resolveStateDir(options.stateDir);
+  if (options.resetCache) await resetCache(codexHome, stateDir);
+  const cache = getCache(codexHome, stateDir);
   const manifestPrev = cache.readManifest();
   const { manifest, stats } = await scanSessions({
     codexHome,
@@ -218,8 +222,9 @@ async function buildDigests(
 ): Promise<DigestBuildResult> {
   const logger = createLogger({ verbose: options.verbose, json: options.json });
   const codexHome = resolveCodexHome(options.codexHome);
-  if (options.resetCache) await resetCache(codexHome);
-  const cache = getCache(codexHome);
+  const stateDir = resolveStateDir(options.stateDir);
+  if (options.resetCache) await resetCache(codexHome, stateDir);
+  const cache = getCache(codexHome, stateDir);
   const scanResult = scanOverride ?? await scanSessions({
     codexHome,
     years: parseYears(options.years),
@@ -365,9 +370,13 @@ async function buildCandidates(
 }
 
 function createEngine(options: any): Engine {
+  const stateDir = resolveStateDir(options.stateDir);
+  const sdkCodexHome = getExtractorPaths(stateDir).sdkCodexHome;
+  ensureDir(sdkCodexHome);
   const config = {
     model: options.model,
-    reasoningEffort: options.reasoningEffort
+    reasoningEffort: options.reasoningEffort,
+    sdkCodexHome
   } as const;
   if (options.engine === "app-server") return new AppServerEngine(config);
   return new SdkEngine(config);
@@ -389,6 +398,18 @@ function formatDurationSeconds(seconds: number): string {
   const s = total % 60;
   if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatUserFacingError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/401/.test(raw) || /unauthorized/i.test(raw)) {
+    return [
+      "Codex request failed (401 Unauthorized).",
+      "Make sure you are authenticated (e.g. set OPENAI_API_KEY) and that your account has access to the selected model.",
+      "Tip: you can run the legacy pipeline without model calls via --mine-mode hybrid."
+    ].join(" ");
+  }
+  return raw;
 }
 
 async function buildClusters(
@@ -422,9 +443,8 @@ async function buildClusters(
       const tokenLabel = p.budgetRemaining != null
         ? `tokens ${formatCompact(p.estimatedTokensUsed)} / ${formatCompact(p.estimatedTokensUsed + p.budgetRemaining)}`
         : `tokens ${formatCompact(p.estimatedTokensUsed)} (est.)`;
-      const extra = `calls ${p.calls}`;
       const detail = p.lastTitle ? truncateLabel(p.lastTitle, 60) : undefined;
-      progress?.update(p.processed, { detail, extra: `${tokenLabel} | ${extra}` });
+      progress?.update(p.processed, { detail, extra: `${tokenLabel} · calls ${p.calls}` });
     }
   });
   progress?.stop(
@@ -633,7 +653,8 @@ async function buildPackets(
   }
 
   const codexHome = resolveCodexHome(options.codexHome);
-  const packetsDir = path.join(getCodexPaths(codexHome).cacheDir, "packets");
+  const stateDir = resolveStateDir(options.stateDir);
+  const packetsDir = path.join(getExtractorProfilePaths(stateDir, codexHome).cacheDir, "packets");
   const maxTokens = Number(options.packetMaxTokens || 180000);
   const format = options.packetFormat === "json" ? "json" : "md";
 
@@ -695,77 +716,82 @@ async function mineCandidates(
   const startedAt = Date.now();
   const totalPackets = packetsWithContents.length;
 
-  const { candidates, stats } = await mineCandidatesFromPackets({
-    engine,
-    packets: packetsWithContents,
-    digestsBySessionId,
-    readPacketResult: (packetId) => cache.readPacketMiningResult(packetId),
-    writePacketResult: (packetId, candidateIds, usage) => {
-      cache.writePacketMiningResult({
-        schemaVersion: 1,
-        createdAt: new Date().toISOString(),
-        packetId,
-        candidateIds,
-        llm: usage ? usageToMiningIndexUsage(usage) : undefined
-      });
-    },
-    readCandidate: (id) => cache.readCandidate(id),
-    writeCandidate: (candidate) => cache.writeCandidate(candidate),
-    readRefinement: (candidateId, inputHash) => {
-      const existing = cache.readCandidateRefinement(candidateId);
-      if (!existing || existing.inputHash !== inputHash) return null;
-      try {
-        validateOrThrow(CandidateDraftSchema, existing.draft, "CandidateDraft");
-        return existing.draft as any;
-      } catch {
-        return null;
+  try {
+    const { candidates, stats } = await mineCandidatesFromPackets({
+      engine,
+      packets: packetsWithContents,
+      digestsBySessionId,
+      readPacketResult: (packetId) => cache.readPacketMiningResult(packetId),
+      writePacketResult: (packetId, candidateIds, usage) => {
+        cache.writePacketMiningResult({
+          schemaVersion: 1,
+          createdAt: new Date().toISOString(),
+          packetId,
+          candidateIds,
+          llm: usage ? usageToMiningIndexUsage(usage) : undefined
+        });
+      },
+      readCandidate: (id) => cache.readCandidate(id),
+      writeCandidate: (candidate) => cache.writeCandidate(candidate),
+      readRefinement: (candidateId, inputHash) => {
+        const existing = cache.readCandidateRefinement(candidateId);
+        if (!existing || existing.inputHash !== inputHash) return null;
+        try {
+          validateOrThrow(CandidateDraftSchema, existing.draft, "CandidateDraft");
+          return existing.draft as any;
+        } catch {
+          return null;
+        }
+      },
+      writeRefinement: (candidateId, inputHash, draft, usage) => {
+        cache.writeCandidateRefinement({
+          schemaVersion: 1,
+          createdAt: new Date().toISOString(),
+          candidateId,
+          inputHash,
+          draft,
+          llm: usage ? usageToMiningIndexUsage(usage) : undefined
+        });
+      },
+      onProgress: (p) => {
+        const totals = usageTokenTotals(p.usage);
+        const elapsed = (Date.now() - startedAt) / 1000;
+        const rate = elapsed > 0 ? p.processed / elapsed : 0;
+        const eta = rate > 0 ? (totalPackets - p.processed) / rate : 0;
+        const etaLabel = p.processed < totalPackets ? `eta ${formatDurationSeconds(eta)}` : "eta 0:00";
+        const rateLabel = rate > 0 ? `${rate.toFixed(2)} pkt/s` : "0 pkt/s";
+        const tokenLabel = p.usage
+          ? `tokens ${formatCompact(totals.total)} · calls ${p.calls} · ${rateLabel} · ${etaLabel}`
+          : `calls ${p.calls} · ${rateLabel} · ${etaLabel}`;
+        const detail = p.suggestedTitles[0] ? truncateLabel(p.suggestedTitles[0], 60) : undefined;
+        progress?.update(p.processed, { detail, extra: tokenLabel });
       }
-    },
-    writeRefinement: (candidateId, inputHash, draft, usage) => {
-      cache.writeCandidateRefinement({
-        schemaVersion: 1,
-        createdAt: new Date().toISOString(),
-        candidateId,
-        inputHash,
-        draft,
-        llm: usage ? usageToMiningIndexUsage(usage) : undefined
-      });
-    },
-    onProgress: (p) => {
-      const totals = usageTokenTotals(p.usage);
-      const elapsed = (Date.now() - startedAt) / 1000;
-      const rate = elapsed > 0 ? p.processed / elapsed : 0;
-      const eta = rate > 0 ? (totalPackets - p.processed) / rate : 0;
-      const etaLabel = p.processed < totalPackets ? `eta ${formatDurationSeconds(eta)}` : "eta 0:00";
-      const rateLabel = rate > 0 ? `${rate.toFixed(2)} pkt/s` : "0 pkt/s";
-      const tokenLabel = p.usage
-        ? `tokens ${formatCompact(totals.total)} | calls ${p.calls} | ${rateLabel} | ${etaLabel}`
-        : `calls ${p.calls} | ${rateLabel} | ${etaLabel}`;
-      const detail = p.suggestedTitles[0] ? truncateLabel(p.suggestedTitles[0], 60) : undefined;
-      progress?.update(p.processed, { detail, extra: tokenLabel });
-    }
-  });
+    });
 
-  progress?.stop(`Mined ${candidates.length} candidates.`);
+    progress?.stop(`Mined ${candidates.length} candidates.`);
 
-  cache.writeMiningIndex({
-    schemaVersion: 1,
-    createdAt: index?.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    packetIdsHash,
-    candidateIds: candidates.map((c) => c.candidateId),
-    llm: stats.usage
-      ? { calls: stats.calls, ...usageToMiningIndexUsage(stats.usage) }
-      : { calls: stats.calls, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
-  });
+    cache.writeMiningIndex({
+      schemaVersion: 1,
+      createdAt: index?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      packetIdsHash,
+      candidateIds: candidates.map((c) => c.candidateId),
+      llm: stats.usage
+        ? { calls: stats.calls, ...usageToMiningIndexUsage(stats.usage) }
+        : { calls: stats.calls, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
+    });
 
-  return {
-    ...result,
-    candidates,
-    miningUpToDate: false,
-    miningCalls: stats.calls,
-    miningUsage: stats.usage
-  };
+    return {
+      ...result,
+      candidates,
+      miningUpToDate: false,
+      miningCalls: stats.calls,
+      miningUsage: stats.usage
+    };
+  } catch (err) {
+    progress?.fail("Mining candidates failed.");
+    throw err;
+  }
 }
 
 async function buildCodexClusters(
@@ -792,15 +818,21 @@ async function buildCodexClusters(
 
   const spinner = reporter?.startSpinner(label);
   const engine = createEngine(options);
-  const consolidated = await consolidateCandidatesToClusters({
-    engine,
-    candidates,
-    onProgress: (p) => {
-      if (!p.usage) return;
-      const totals = usageTokenTotals(p.usage);
-      spinner?.stop(`Consolidating clusters (tokens ${formatCompact(totals.total)}, calls ${p.calls})`);
-    }
-  });
+  let consolidated: Awaited<ReturnType<typeof consolidateCandidatesToClusters>>;
+  try {
+    consolidated = await consolidateCandidatesToClusters({
+      engine,
+      candidates,
+      onProgress: (p) => {
+        if (!p.usage) return;
+        const totals = usageTokenTotals(p.usage);
+        spinner?.update(`Consolidating clusters (tokens ${formatCompact(totals.total)}, calls ${p.calls})`);
+      }
+    });
+  } catch (err) {
+    spinner?.fail("Consolidating clusters failed.");
+    throw err;
+  }
   spinner?.succeed(`Built ${consolidated.clusters.length} clusters.`);
 
   for (const cluster of consolidated.clusters) cache.writeCluster(cluster);
@@ -823,295 +855,309 @@ async function buildCodexClusters(
 
 async function runEndToEnd(options: any) {
   const reporter = createReporterFromOptions(options);
-  const scanResult = await scanSessions({
-    codexHome: resolveCodexHome(options.codexHome),
-    years: parseYears(options.years),
-    since: options.since,
-    until: options.until,
-    ignorePaths: parseIgnorePaths(options.ignorePath)
-  });
-  const hasDateRange = Boolean(scanResult.stats.minDate || scanResult.stats.maxDate);
-  reporter.header({
-    model: options.model,
-    reasoningEffort: options.reasoningEffort,
-    engine: options.engine,
-    codexHome: resolveCodexHome(options.codexHome),
-    years: hasDateRange ? undefined : parseYears(options.years),
-    since: scanResult.stats.minDate || options.since,
-    until: scanResult.stats.maxDate || options.until
-  });
-  reporter.section("Pipeline");
-  const mineMode = options.mineMode === "hybrid" ? "hybrid" : "codex";
-  if (mineMode === "codex") {
-    reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
-    reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
-    reporter.info("[3/6] Pack corpus -> packets sized for context");
-    reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
-    reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
-    reporter.info("[6/6] Review -> interactive selection + generation");
-  } else {
-    reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
-    reporter.info("[2/5] Extract candidates -> heuristics (legacy)");
-    reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
-    reporter.info("[4/5] Cluster -> dedupe similar candidates");
-    reporter.info("[5/5] Review -> interactive selection + generation");
-  }
-
-  const digestLabel = mineMode === "codex" ? "[1/6] Parsing sessions" : "[1/5] Parsing sessions";
-  const digestResult = await buildDigests(options, reporter, digestLabel, scanResult);
-  const digests = loadActiveDigests(digestResult.cache, digestResult.manifest);
-  const digestMetrics = computeDigestMetrics(digests);
-  reporter.section("Session details");
-  reporter.digestOverview({
-    userMessages: digestMetrics.userMessages,
-    assistantMessages: digestMetrics.assistantMessages,
-    assistantReasoning: digestMetrics.assistantReasoning,
-    toolCalls: digestMetrics.toolCalls,
-    toolOutputs: digestMetrics.toolOutputs,
-    customToolCalls: digestMetrics.customToolCalls,
-    customToolOutputs: digestMetrics.customToolOutputs,
-    images: digestMetrics.images,
-    inputTextParts: digestMetrics.inputTextParts,
-    outputTextParts: digestMetrics.outputTextParts,
-    tokens: {
-      input: digestMetrics.tokens.input,
-      cachedInput: digestMetrics.tokens.cachedInput,
-      output: digestMetrics.tokens.output,
-      reasoning: digestMetrics.tokens.reasoning,
-      tool: digestMetrics.tokens.tool,
-      total: digestMetrics.tokens.total
-    }
-  });
-  const missingStats = digests.filter((d) => !d.stats).length;
-  const missingTotals = digests.filter((d) => !d.totals || d.totals.totalTokens == null).length;
-  if (missingStats || missingTotals) {
-    reporter.warn(
-      `Metrics incomplete for ${missingStats || 0} sessions (stats) and ${missingTotals || 0} sessions (tokens). ` +
-      "Run with --reset-cache to recompute."
-    );
-  }
-  if (digestResult.skippedContent || digestResult.skippedWorkdir) {
-    reporter.info(`Ignored by filters: content ${digestResult.skippedContent} | workdir ${digestResult.skippedWorkdir}`);
-  }
-
-  let clusters: Cluster[] = [];
-
-  if (mineMode === "codex") {
-    const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
-    reporter.section("Corpus overview");
-    const corpus = summarizeMiningCorpus(synResult.synopses);
-    reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
-    reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
-    const redactionKeys = Object.keys(corpus.redactions);
-    if (redactionKeys.length) {
-      reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
-    } else {
-      reporter.info("Filters applied: none");
-    }
-
-    const packetResult = await buildPackets(options, reporter, synResult, "[3/6] Packing corpus");
-    const avg = packetResult.packets.length
-      ? Math.round(packetResult.packets.reduce((sum, p) => sum + p.estimatedTokens, 0) / packetResult.packets.length)
-      : 0;
-    reporter.info(`Packets: ${packetResult.packets.length} (target max ${formatCompact(Number(options.packetMaxTokens || 0))} tokens)`);
-    if (avg) reporter.info(`Avg packet size (est): ${formatCompact(avg)} tokens`);
-
-    const miningResult = await mineCandidates(options, reporter, packetResult, "[4/6] Mining candidates");
-    const miningTotals = usageTokenTotals(miningResult.miningUsage);
-    reporter.info(
-      `Mined candidates: ${miningResult.candidates.length} (calls ${miningResult.miningCalls}, ` +
-      `tokens in ${formatCompact(miningTotals.input + miningTotals.cached)} ` +
-      `out ${formatCompact(miningTotals.output)} total ${formatCompact(miningTotals.total)})`
-    );
-
-    const clusterResult = await buildCodexClusters(options, reporter, miningResult, "[5/6] Consolidating clusters");
-    const reduceTotals = usageTokenTotals(clusterResult.reduceUsage);
-    if (clusterResult.reduceCalls) {
-      reporter.info(
-        `Consolidation: calls ${clusterResult.reduceCalls}, ` +
-        `tokens in ${formatCompact(reduceTotals.input + reduceTotals.cached)} ` +
-        `out ${formatCompact(reduceTotals.output)} total ${formatCompact(reduceTotals.total)}`
-      );
-    }
-    clusters = clusterResult.clusters;
-    reporter.info(`Clusters ready: ${clusters.length}`);
-    reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
-  } else {
-    const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
-    if (candidateResult.candidatesUpToDate) {
-      reporter.info("Candidates are up to date.");
-    }
-    reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
-    reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
-
-    const clusterResult = await buildClusters(
-      options,
-      reporter,
-      candidateResult,
-      "[3/5] Canonicalizing",
-      "[4/5] Clustering"
-    );
-    if (clusterResult.clustersUpToDate) {
-      reporter.info("Clusters are up to date.");
-    }
-    clusters = clusterResult.clusters;
-    reporter.info(`Clusters ready: ${clusters.length}`);
-    reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
-  }
-  const suggestedTitles = [...clusters]
-    .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
-    .slice(0, 3)
-    .map((c) => c.canonical.title);
-  reporter.suggested(suggestedTitles);
-
-  let decisions: ClusterDecision[] = options.install === "interactive"
-    ? await runInteractiveSelection(clusters)
-    : clusters.map((cluster) => ({
-        clusterId: cluster.clusterId,
-        outputType: cluster.recommendedOutput,
-        name: cluster.canonical.title,
-        description: cluster.canonical.description,
-        install: options.install,
-        mergeInto: undefined
-      }));
-
-  // Apply any merge requests from the interactive UI
-  if (decisions.some((d) => d.mergeInto)) {
-    const clusterMap = new Map(clusters.map((c) => [c.clusterId, c]));
-    for (const decision of decisions) {
-      if (!decision.mergeInto) continue;
-      const source = clusterMap.get(decision.clusterId);
-      const target = clusterMap.get(decision.mergeInto);
-      if (!source || !target) continue;
-      clusterMap.set(decision.mergeInto, mergeClusters(target, source));
-      clusterMap.delete(decision.clusterId);
-      decision.outputType = "skip";
-    }
-    clusters = Array.from(clusterMap.values());
-    decisions = decisions.filter((d) => d.outputType !== "skip");
-  }
-  if (decisions.length === 0) {
-    reporter.warn("No selections made.");
-    return;
-  }
-
   const codexHome = resolveCodexHome(options.codexHome);
-  const paths = getCodexPaths(codexHome);
-  const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
-  const cache = getCache(codexHome);
-  cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
-
-  const evaluationResults: any[] = [];
-  let generatedSkills = 0;
-  let generatedPrompts = 0;
-  let skippedOutputs = 0;
-  const outputPaths = new Set<string>();
-
-  for (const decision of decisions) {
-    if (decision.outputType === "skip") continue;
-    const cluster = clusters.find((c) => c.clusterId === decision.clusterId);
-    if (!cluster) continue;
-
-    if (options.dryRun) {
-      reporter.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
-      skippedOutputs += 1;
-      continue;
+  const stateDir = resolveStateDir(options.stateDir);
+  const state = getExtractorProfilePaths(stateDir, codexHome);
+  try {
+    const scanResult = await scanSessions({
+      codexHome,
+      years: parseYears(options.years),
+      since: options.since,
+      until: options.until,
+      ignorePaths: parseIgnorePaths(options.ignorePath)
+    });
+    const hasDateRange = Boolean(scanResult.stats.minDate || scanResult.stats.maxDate);
+    reporter.header({
+      model: options.model,
+      reasoningEffort: options.reasoningEffort,
+      engine: options.engine,
+      codexHome,
+      stateDir,
+      cacheDir: state.cacheDir,
+      years: hasDateRange ? undefined : parseYears(options.years),
+      since: scanResult.stats.minDate || options.since,
+      until: scanResult.stats.maxDate || options.until
+    });
+    reporter.section("Pipeline");
+    const mineMode = options.mineMode === "hybrid" ? "hybrid" : "codex";
+    if (mineMode === "codex") {
+      reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
+      reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
+      reporter.info("[3/6] Pack corpus -> packets sized for context");
+      reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
+      reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
+      reporter.info("[6/6] Review -> interactive selection + generation");
+    } else {
+      reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
+      reporter.info("[2/5] Extract candidates -> heuristics (legacy)");
+      reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
+      reporter.info("[4/5] Cluster -> dedupe similar candidates");
+      reporter.info("[5/5] Review -> interactive selection + generation");
     }
 
-    const conflict = options.conflict as "skip" | "rename" | "overwrite" | "merge";
+    const digestLabel = mineMode === "codex" ? "[1/6] Parsing sessions" : "[1/5] Parsing sessions";
+    const digestResult = await buildDigests(options, reporter, digestLabel, scanResult);
+    const digests = loadActiveDigests(digestResult.cache, digestResult.manifest);
+    const digestMetrics = computeDigestMetrics(digests);
+    reporter.section("Session details");
+    reporter.digestOverview({
+      userMessages: digestMetrics.userMessages,
+      assistantMessages: digestMetrics.assistantMessages,
+      assistantReasoning: digestMetrics.assistantReasoning,
+      toolCalls: digestMetrics.toolCalls,
+      toolOutputs: digestMetrics.toolOutputs,
+      customToolCalls: digestMetrics.customToolCalls,
+      customToolOutputs: digestMetrics.customToolOutputs,
+      images: digestMetrics.images,
+      inputTextParts: digestMetrics.inputTextParts,
+      outputTextParts: digestMetrics.outputTextParts,
+      tokens: {
+        input: digestMetrics.tokens.input,
+        cachedInput: digestMetrics.tokens.cachedInput,
+        output: digestMetrics.tokens.output,
+        reasoning: digestMetrics.tokens.reasoning,
+        tool: digestMetrics.tokens.tool,
+        total: digestMetrics.tokens.total
+      }
+    });
+    const missingStats = digests.filter((d) => !d.stats).length;
+    const missingTotals = digests.filter((d) => !d.totals || d.totals.totalTokens == null).length;
+    if (missingStats > 0) {
+      reporter.info(`Note: Detailed message/tool stats missing for ${formatCompact(missingStats)} sessions (derived from events).`);
+    }
+    if (missingTotals > 0) {
+      const hint = options.resetCache
+        ? "Some Codex sessions simply do not record token usage."
+        : "Try --reset-cache to recompute (if parser/caches changed), but some sessions may not record token usage.";
+      reporter.info(`Note: Token usage missing for ${formatCompact(missingTotals)} sessions. ${hint}`);
+    }
+    if (digestResult.skippedContent || digestResult.skippedWorkdir) {
+      reporter.info(`Ignored by filters: content ${digestResult.skippedContent} | workdir ${digestResult.skippedWorkdir}`);
+    }
 
-    if (decision.outputType === "skill") {
-      let baseDir: string | null = null;
-      if (decision.install === "repo") baseDir = repoSkillsDir;
-      if (decision.install === "user") baseDir = paths.userSkillsDir;
-      if (decision.install === "none") baseDir = options.out ? path.join(options.out, "skills") : null;
-      if (!baseDir) {
-        reporter.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
+    let clusters: Cluster[] = [];
+
+    if (mineMode === "codex") {
+      const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
+      reporter.section("Corpus overview");
+      const corpus = summarizeMiningCorpus(synResult.synopses);
+      reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
+      reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
+      const redactionKeys = Object.keys(corpus.redactions);
+      if (redactionKeys.length) {
+        reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
+      } else {
+        reporter.info("Filters applied: none");
+      }
+
+      const packetResult = await buildPackets(options, reporter, synResult, "[3/6] Packing corpus");
+      const avg = packetResult.packets.length
+        ? Math.round(packetResult.packets.reduce((sum, p) => sum + p.estimatedTokens, 0) / packetResult.packets.length)
+        : 0;
+      reporter.info(`Packets: ${packetResult.packets.length} (target max ${formatCompact(Number(options.packetMaxTokens || 0))} tokens)`);
+      if (avg) reporter.info(`Avg packet size (est): ${formatCompact(avg)} tokens`);
+      reporter.info(`Inspect packets: ${path.join(state.cacheDir, "packets")}`);
+
+      const miningResult = await mineCandidates(options, reporter, packetResult, "[4/6] Mining candidates");
+      const miningTotals = usageTokenTotals(miningResult.miningUsage);
+      reporter.info(
+        `Mined candidates: ${miningResult.candidates.length} (calls ${miningResult.miningCalls}, ` +
+        `tokens in ${formatCompact(miningTotals.input + miningTotals.cached)} ` +
+        `out ${formatCompact(miningTotals.output)} total ${formatCompact(miningTotals.total)})`
+      );
+
+      const clusterResult = await buildCodexClusters(options, reporter, miningResult, "[5/6] Consolidating clusters");
+      const reduceTotals = usageTokenTotals(clusterResult.reduceUsage);
+      if (clusterResult.reduceCalls) {
+        reporter.info(
+          `Consolidation: calls ${clusterResult.reduceCalls}, ` +
+          `tokens in ${formatCompact(reduceTotals.input + reduceTotals.cached)} ` +
+          `out ${formatCompact(reduceTotals.output)} total ${formatCompact(reduceTotals.total)}`
+        );
+      }
+      clusters = clusterResult.clusters;
+      reporter.info(`Clusters ready: ${clusters.length}`);
+      reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
+    } else {
+      const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
+      if (candidateResult.candidatesUpToDate) {
+        reporter.info("Candidates are up to date.");
+      }
+      reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
+      reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
+
+      const clusterResult = await buildClusters(
+        options,
+        reporter,
+        candidateResult,
+        "[3/5] Canonicalizing",
+        "[4/5] Clustering"
+      );
+      if (clusterResult.clustersUpToDate) {
+        reporter.info("Clusters are up to date.");
+      }
+      clusters = clusterResult.clusters;
+      reporter.info(`Clusters ready: ${clusters.length}`);
+      reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
+    }
+    const suggestedTitles = [...clusters]
+      .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
+      .slice(0, 3)
+      .map((c) => c.canonical.title);
+    reporter.suggested(suggestedTitles);
+
+    let decisions: ClusterDecision[] = options.install === "interactive"
+      ? await runInteractiveSelection(clusters)
+      : clusters.map((cluster) => ({
+          clusterId: cluster.clusterId,
+          outputType: cluster.recommendedOutput,
+          name: cluster.canonical.title,
+          description: cluster.canonical.description,
+          install: options.install,
+          mergeInto: undefined
+        }));
+
+    // Apply any merge requests from the interactive UI
+    if (decisions.some((d) => d.mergeInto)) {
+      const clusterMap = new Map(clusters.map((c) => [c.clusterId, c]));
+      for (const decision of decisions) {
+        if (!decision.mergeInto) continue;
+        const source = clusterMap.get(decision.clusterId);
+        const target = clusterMap.get(decision.mergeInto);
+        if (!source || !target) continue;
+        clusterMap.set(decision.mergeInto, mergeClusters(target, source));
+        clusterMap.delete(decision.clusterId);
+        decision.outputType = "skip";
+      }
+      clusters = Array.from(clusterMap.values());
+      decisions = decisions.filter((d) => d.outputType !== "skip");
+    }
+    if (decisions.length === 0) {
+      reporter.warn("No selections made.");
+      return;
+    }
+
+    const paths = getCodexPaths(codexHome);
+    const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
+    const cache = getCache(codexHome, stateDir);
+    cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
+
+    const evaluationResults: any[] = [];
+    let generatedSkills = 0;
+    let generatedPrompts = 0;
+    let skippedOutputs = 0;
+    const outputPaths = new Set<string>();
+
+    for (const decision of decisions) {
+      if (decision.outputType === "skip") continue;
+      const cluster = clusters.find((c) => c.clusterId === decision.clusterId);
+      if (!cluster) continue;
+
+      if (options.dryRun) {
+        reporter.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
         skippedOutputs += 1;
         continue;
       }
-      const result = generateSkill({
-        baseDir,
-        cluster,
-        name: decision.name,
-        description: decision.description,
-        conflict,
-        includeDirs: Boolean(options.includeAssetDirs)
-      });
-      if (result.skipped) {
-        reporter.warn(`Skipped skill (exists): ${decision.name}`);
-        skippedOutputs += 1;
-      } else {
-        reporter.info(`Generated skill at ${result.dir}`);
-        if (result.dir) outputPaths.add(result.dir);
-        generatedSkills += 1;
+
+      const conflict = options.conflict as "skip" | "rename" | "overwrite" | "merge";
+
+      if (decision.outputType === "skill") {
+        let baseDir: string | null = null;
+        if (decision.install === "repo") baseDir = repoSkillsDir;
+        if (decision.install === "user") baseDir = paths.userSkillsDir;
+        if (decision.install === "none") baseDir = options.out ? path.join(options.out, "skills") : null;
+        if (!baseDir) {
+          reporter.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
+          skippedOutputs += 1;
+          continue;
+        }
+        const result = generateSkill({
+          baseDir,
+          cluster,
+          name: decision.name,
+          description: decision.description,
+          conflict,
+          includeDirs: Boolean(options.includeAssetDirs)
+        });
+        if (result.skipped) {
+          reporter.warn(`Skipped skill (exists): ${decision.name}`);
+          skippedOutputs += 1;
+        } else {
+          reporter.info(`Generated skill at ${result.dir}`);
+          if (result.dir) outputPaths.add(result.dir);
+          generatedSkills += 1;
+        }
+      }
+
+      if (decision.outputType === "prompt") {
+        let baseDir: string | null = null;
+        if (decision.install === "user") baseDir = paths.userPromptsDir;
+        if (decision.install === "none") baseDir = options.out ? path.join(options.out, "prompts") : null;
+        if (!baseDir) {
+          reporter.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
+          skippedOutputs += 1;
+          continue;
+        }
+        const result = generatePrompt({
+          baseDir,
+          cluster,
+          name: decision.name,
+          description: decision.description,
+          conflict
+        });
+        if (result.skipped) {
+          reporter.warn(`Skipped prompt (exists): ${decision.name}`);
+          skippedOutputs += 1;
+        } else {
+          reporter.info(`Generated prompt at ${result.path}`);
+          if (result.path) outputPaths.add(result.path);
+          generatedPrompts += 1;
+        }
+      }
+
+      if (options.evaluate && decision.outputType === "skill") {
+        try {
+          const engine = createEngine(options);
+          const evalResult = await evaluateSkill(engine, cluster, decision.name);
+          evaluationResults.push(evalResult);
+          reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
+        } catch (err) {
+          reporter.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
+        }
       }
     }
 
-    if (decision.outputType === "prompt") {
-      let baseDir: string | null = null;
-      if (decision.install === "user") baseDir = paths.userPromptsDir;
-      if (decision.install === "none") baseDir = options.out ? path.join(options.out, "prompts") : null;
-      if (!baseDir) {
-        reporter.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
-        skippedOutputs += 1;
-        continue;
-      }
-      const result = generatePrompt({
-        baseDir,
-        cluster,
-        name: decision.name,
-        description: decision.description,
-        conflict
-      });
-      if (result.skipped) {
-        reporter.warn(`Skipped prompt (exists): ${decision.name}`);
-        skippedOutputs += 1;
-      } else {
-        reporter.info(`Generated prompt at ${result.path}`);
-        if (result.path) outputPaths.add(result.path);
-        generatedPrompts += 1;
-      }
+    if (evaluationResults.length) {
+      const evaluationStore = cache.readEvaluations();
+      evaluationStore.results.push(...evaluationResults);
+      evaluationStore.updatedAt = new Date().toISOString();
+      cache.writeEvaluations(evaluationStore);
     }
 
-    if (options.evaluate && decision.outputType === "skill") {
-      try {
-        const engine = createEngine(options);
-        const evalResult = await evaluateSkill(engine, cluster, decision.name);
-        evaluationResults.push(evalResult);
-        reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
-      } catch (err) {
-        reporter.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
-      }
-    }
+    const reportPath = path.join(state.reportsDir, `run-${Date.now()}.json`);
+    writeReport(reportPath, {
+      generatedAt: new Date().toISOString(),
+      decisions,
+      evaluation: evaluationResults
+    });
+    reporter.endSummary({
+      skills: generatedSkills,
+      prompts: generatedPrompts,
+      skipped: skippedOutputs,
+      reportPath,
+      outputPaths: Array.from(outputPaths)
+    });
+  } catch (err) {
+    reporter.error(formatUserFacingError(err));
+    process.exitCode = 1;
   }
-
-  if (evaluationResults.length) {
-    const evaluationStore = cache.readEvaluations();
-    evaluationStore.results.push(...evaluationResults);
-    evaluationStore.updatedAt = new Date().toISOString();
-    cache.writeEvaluations(evaluationStore);
-  }
-
-  const reportPath = path.join(getCodexPaths(resolveCodexHome(options.codexHome)).reportsDir, `run-${Date.now()}.json`);
-  writeReport(reportPath, {
-    generatedAt: new Date().toISOString(),
-    decisions,
-    evaluation: evaluationResults
-  });
-  reporter.endSummary({
-    skills: generatedSkills,
-    prompts: generatedPrompts,
-    skipped: skippedOutputs,
-    reportPath,
-    outputPaths: Array.from(outputPaths)
-  });
 }
 
 cli.command("doctor", "Run self-checks").action(async (options) => {
   const codexHome = resolveCodexHome(options.codexHome);
+  const stateDir = resolveStateDir(options.stateDir);
   const reporter = createReporterFromOptions(options);
-  await runSelfCheck(codexHome, reporter);
+  await runSelfCheck(codexHome, stateDir, reporter);
 });
 
 cli.command("scan", "Scan sessions and update manifest")
@@ -1156,7 +1202,8 @@ cli.command("feedback <skill> <helpful>", "Record feedback for a generated skill
   .option("--note <note>", "Optional note")
   .action((skill: string, helpful: string, options) => {
     const codexHome = resolveCodexHome(options.codexHome);
-    const cache = getCache(codexHome);
+    const stateDir = resolveStateDir(options.stateDir);
+    const cache = getCache(codexHome, stateDir);
     const store = cache.readFeedback();
     const isHelpful = helpful.toLowerCase().startsWith("y");
     store.entries[skill] = {
@@ -1174,19 +1221,23 @@ cli.command("diagnostics", "Write a diagnostics bundle")
   .option("--out <path>", "Output path", { default: "" })
   .action((options) => {
     const codexHome = resolveCodexHome(options.codexHome);
-    const cache = getCache(codexHome);
+    const stateDir = resolveStateDir(options.stateDir);
+    const cache = getCache(codexHome, stateDir);
     const manifest = cache.readManifest();
+    const state = getExtractorProfilePaths(stateDir, codexHome);
     const diagnostics = {
       version: VERSION,
       node: process.version,
       platform: os.platform(),
       codexHome,
       sessionsDirExists: fs.existsSync(getCodexPaths(codexHome).sessionsDir),
-      cacheDir: getCodexPaths(codexHome).cacheDir,
+      cacheDir: state.cacheDir,
+      reportsDir: state.reportsDir,
+      stateDir,
       manifestEntries: manifest ? Object.keys(manifest.entries).length : 0,
       timestamp: new Date().toISOString()
     };
-    const outPath = options.out || path.join(getCodexPaths(codexHome).reportsDir, `diagnostics-${Date.now()}.json`);
+    const outPath = options.out || path.join(state.reportsDir, `diagnostics-${Date.now()}.json`);
     writeReport(outPath, diagnostics);
     const reporter = createReporterFromOptions(options);
     reporter.info(`Wrote diagnostics to ${outPath}`);
