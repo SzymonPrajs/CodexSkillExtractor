@@ -13,7 +13,7 @@ export async function evaluateSkill(engine: Engine, cluster: Cluster, skillName:
   const testPrompt = cluster.canonical.intent || cluster.canonical.description || skillName;
   const prompt = `You are evaluating a Codex skill.\n\nSkill name: ${skillName}\nSkill description: ${cluster.canonical.description}\n\nUser request: ${testPrompt}\n\nWould this skill be appropriate to trigger? Respond with a single word: yes or no.`;
   const raw = await engine.run(prompt);
-  const lower = raw.trim().toLowerCase();
+  const lower = raw.text.trim().toLowerCase();
   const result = lower.startsWith("y") ? "yes" : lower.startsWith("n") ? "no" : "unknown";
-  return { clusterId: cluster.clusterId, skillName, prompt: testPrompt, result, raw };
+  return { clusterId: cluster.clusterId, skillName, prompt: testPrompt, result, raw: raw.text };
 }

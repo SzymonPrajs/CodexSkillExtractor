@@ -29,8 +29,8 @@ npm run extract_codex_skills
 
 - `doctor` — self-check (Codex home, sessions dir, codex binary)
 - `scan` — build/refresh manifest of session logs
-- `candidates` — extract heuristic candidates from cached digests
-- `clusters` — canonicalize + cluster candidates
+- `candidates` — extract heuristic candidates from cached digests (legacy / `--mine-mode hybrid`)
+- `clusters` — canonicalize + cluster heuristic candidates (legacy / `--mine-mode hybrid`)
 - `run` — full end-to-end flow with interactive selection
 - `feedback <skill> <yes|no>` — record whether a generated skill was helpful
 
@@ -45,6 +45,10 @@ npm run extract_codex_skills
 - `--out <dir>`: write generated artifacts to a staging directory
 - `--max-sessions <n>`: limit rollout files processed
 - `--max-tokens <n>`: limit token budget for canonicalization
+- `--mine-mode codex|hybrid`: default `codex` (Codex-first packet mining vs legacy heuristics pipeline)
+- `--synopsis-mode outcomes-only|balanced`: controls how much metadata is included in synopses sent to Codex
+- `--packet-max-tokens <n>`: target max tokens per corpus packet
+- `--packet-format md|json`: corpus packet format (default `md`)
 - `--redact-secrets` / `--redact-urls`: control redaction behavior
 - `--ignore-path <substr>`: skip rollouts whose path includes substring
 - `--ignore-content <regex>`: skip rollouts whose JSONL lines match regex
@@ -70,7 +74,9 @@ This tool reads **local** Codex session logs from your machine. By default it:
 
 **What is sent to Codex**
 
-Only the thin digests + brief evidence snippets used for canonicalization/refinement and (optionally) evaluation.
+By default (`--mine-mode codex`), this tool sends **compressed synopses** (user inputs + final outcomes, with noise stripped) packed into a small number of **corpus packets**. It does **not** send full raw transcripts by default.
+
+If a mined candidate requests more context, an optional deep-dive step may send **bounded excerpts** from the local `SessionDigest` (still redacted).
 
 ## Outputs
 
@@ -81,6 +87,10 @@ Only the thin digests + brief evidence snippets used for canonicalization/refine
   - `~/.codex/prompts/<prompt-name>.md`
 - Cache:
   - `~/.codex/skill-extractor/cache/*`
+    - `digests/` — `SessionDigest` (thin parsed index)
+    - `synopses/` — `SessionSynopsis` (compressed input for mining)
+    - `packets/` — `CorpusPacket` content + metadata
+    - `mining/` — per-packet mining results + indices
 - Reports:
   - `~/.codex/skill-extractor/reports/run-*.json`
 

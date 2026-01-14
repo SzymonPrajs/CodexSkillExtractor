@@ -1,4 +1,4 @@
-import type { Engine, EngineConfig, CanonicalizeOptions } from "./types.js";
+import type { Engine, EngineConfig, CanonicalizeOptions, EngineUsage, RunOptions, RunResult } from "./types.js";
 import { buildCanonicalizationPrompt } from "./prompt.js";
 import { CanonicalResultSchema } from "../shared/schema.js";
 import { validateOrThrow } from "../shared/validate.js";
@@ -6,6 +6,7 @@ import { validateOrThrow } from "../shared/validate.js";
 function extractText(result: any): string {
   if (!result) return "";
   return (
+    result.finalResponse ||
     result.output_text ||
     result.output ||
     result.text ||
@@ -14,6 +15,16 @@ function extractText(result: any): string {
     result?.choices?.[0]?.message?.content ||
     ""
   );
+}
+
+function extractUsage(result: any): EngineUsage | null {
+  const usage = result?.usage;
+  if (!usage) return null;
+  const inputTokens = Number(usage.input_tokens ?? usage.inputTokens ?? 0);
+  const cachedInputTokens = Number(usage.cached_input_tokens ?? usage.cachedInputTokens ?? 0);
+  const outputTokens = Number(usage.output_tokens ?? usage.outputTokens ?? 0);
+  if (!Number.isFinite(inputTokens) || !Number.isFinite(cachedInputTokens) || !Number.isFinite(outputTokens)) return null;
+  return { inputTokens, cachedInputTokens, outputTokens };
 }
 
 function parseJsonSafe(text: string): any {
@@ -35,28 +46,31 @@ export class SdkEngine implements Engine {
     this.config = config;
   }
 
-  async run(prompt: string): Promise<string> {
+  private async createThread() {
     const sdk: any = await import("@openai/codex-sdk");
     const CodexClass = sdk.Codex || sdk.default || sdk;
     const client = new CodexClass();
-    const thread = client.startThread ? client.startThread() : client;
-    const result = thread.run
-      ? await thread.run(prompt, {
-          model: this.config.model,
-          reasoningEffort: this.config.reasoningEffort
-        })
-      : await client.run(prompt, {
-          model: this.config.model,
-          reasoningEffort: this.config.reasoningEffort
-        });
-    return extractText(result);
+    if (!client.startThread) return client;
+    return client.startThread({
+      model: this.config.model,
+      modelReasoningEffort: this.config.reasoningEffort
+    });
+  }
+
+  async run(prompt: string, options: RunOptions = {}): Promise<RunResult> {
+    const thread: any = await this.createThread();
+    const result = await thread.run(prompt, { outputSchema: options.outputSchema });
+    return {
+      text: extractText(result),
+      usage: extractUsage(result)
+    };
   }
 
   async canonicalize(options: CanonicalizeOptions) {
     const prompt = buildCanonicalizationPrompt(options.candidate, { digest: options.digest });
-    const text = await this.run(prompt);
-    const parsed = parseJsonSafe(text);
+    const run = await this.run(prompt, { outputSchema: CanonicalResultSchema });
+    const parsed = parseJsonSafe(run.text);
     validateOrThrow(CanonicalResultSchema, parsed, "CanonicalResult");
-    return parsed;
+    return { result: parsed, usage: run.usage };
   }
 }

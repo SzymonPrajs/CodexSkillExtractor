@@ -1,5 +1,4 @@
-import type { Engine, CanonicalizeOptions, EngineConfig } from "./types.js";
-import type { CanonicalResult } from "../shared/schema.js";
+import type { Engine, CanonicalizeOptions, EngineConfig, RunOptions, RunResult } from "./types.js";
 import { SdkEngine } from "./sdkEngine.js";
 
 export class AppServerEngine implements Engine {
@@ -17,12 +16,12 @@ export class AppServerEngine implements Engine {
     console.warn("app-server engine not implemented; falling back to SDK.");
   }
 
-  async run(prompt: string): Promise<string> {
+  async run(prompt: string, options: RunOptions = {}): Promise<RunResult> {
     this.warnOnce();
-    return this.fallback.run(prompt);
+    return this.fallback.run(prompt, options);
   }
 
-  async canonicalize(options: CanonicalizeOptions): Promise<CanonicalResult> {
+  async canonicalize(options: CanonicalizeOptions) {
     this.warnOnce();
     return this.fallback.canonicalize(options);
   }

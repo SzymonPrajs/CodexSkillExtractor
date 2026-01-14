@@ -57,6 +57,44 @@ export const SessionDigestSchema = Type.Object({
 
 export type SessionDigest = Static<typeof SessionDigestSchema>;
 
+export const SessionSynopsisSchema = Type.Object({
+  schemaVersion: Type.Literal(1),
+  createdAt: Type.String({ format: "date-time" }),
+  sessionId: Type.String(),
+  date: Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
+  rolloutPath: Type.String(),
+  workingDirectory: Type.Optional(Type.String()),
+  userInputs: Type.Array(Type.String()),
+  finalOutcome: Type.Optional(Type.String()),
+  counts: Type.Optional(Type.Object({
+    turns: Type.Optional(Type.Integer({ minimum: 0 })),
+    toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+    images: Type.Optional(Type.Integer({ minimum: 0 }))
+  }, { additionalProperties: false })),
+  tokens: Type.Optional(Type.Object({
+    input: Type.Optional(Type.Integer({ minimum: 0 })),
+    cachedInput: Type.Optional(Type.Integer({ minimum: 0 })),
+    output: Type.Optional(Type.Integer({ minimum: 0 })),
+    reasoning: Type.Optional(Type.Integer({ minimum: 0 })),
+    total: Type.Optional(Type.Integer({ minimum: 0 }))
+  }, { additionalProperties: false })),
+  redactions: Type.Optional(Type.Array(Type.String()))
+}, { additionalProperties: false });
+
+export type SessionSynopsis = Static<typeof SessionSynopsisSchema>;
+
+export const CorpusPacketSchema = Type.Object({
+  schemaVersion: Type.Literal(1),
+  createdAt: Type.String({ format: "date-time" }),
+  packetId: Type.String(),
+  sessionIds: Type.Array(Type.String(), { minItems: 1 }),
+  estimatedTokens: Type.Integer({ minimum: 0 }),
+  format: Type.Union([Type.Literal("md"), Type.Literal("json")]),
+  path: Type.String()
+}, { additionalProperties: false });
+
+export type CorpusPacket = Static<typeof CorpusPacketSchema>;
+
 export const EvidenceSchema = Type.Object({
   sessionId: Type.String(),
   rolloutPath: Type.String(),
@@ -64,7 +102,7 @@ export const EvidenceSchema = Type.Object({
   position: Type.Integer({ minimum: 0 })
 }, { additionalProperties: false });
 
-export const CandidateSchema = Type.Object({
+export const HeuristicCandidateSchema = Type.Object({
   schemaVersion: Type.Literal(1),
   createdAt: Type.String({ format: "date-time" }),
   candidateId: Type.String(),
@@ -82,6 +120,36 @@ export const CandidateSchema = Type.Object({
     userTaughtItScore: Type.Number({ minimum: 0 }),
     successSignalScore: Type.Number({ minimum: 0 })
   }, { additionalProperties: false })
+}, { additionalProperties: false });
+
+export type HeuristicCandidate = Static<typeof HeuristicCandidateSchema>;
+
+export const SupportingSessionSchema = Type.Object({
+  sessionId: Type.String(),
+  rolloutPath: Type.String(),
+  evidenceQuotes: Type.Optional(Type.Array(Type.String()))
+}, { additionalProperties: false });
+
+export const ContextRequestSchema = Type.Object({
+  sessionId: Type.String(),
+  request: Type.String()
+}, { additionalProperties: false });
+
+export const CandidateSchema = Type.Object({
+  schemaVersion: Type.Literal(1),
+  createdAt: Type.String({ format: "date-time" }),
+  candidateId: Type.String(),
+  classification: Type.Union([Type.Literal("skill"), Type.Literal("prompt"), Type.Literal("skip")]),
+  title: Type.String(),
+  description: Type.String(),
+  intent: Type.String(),
+  triggerHints: Type.Optional(Type.Array(Type.String())),
+  inputs: Type.Optional(Type.Array(Type.String())),
+  outputs: Type.Optional(Type.Array(Type.String())),
+  limitations: Type.Optional(Type.Array(Type.String())),
+  supportingSessions: Type.Array(SupportingSessionSchema, { minItems: 1 }),
+  needsMoreContext: Type.Optional(Type.Boolean()),
+  contextRequests: Type.Optional(Type.Array(ContextRequestSchema))
 }, { additionalProperties: false });
 
 export type Candidate = Static<typeof CandidateSchema>;

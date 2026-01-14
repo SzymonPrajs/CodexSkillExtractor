@@ -91,6 +91,21 @@ function extractToolCallFromPayload(payload: any): { tool: string; command?: str
   if (!type.includes("tool") && !type.includes("function_call") && !type.includes("custom_tool_call")) return null;
   const tool = String(payload?.name || payload?.tool || "tool");
   const command = payload?.arguments || payload?.input;
+
+  if (tool.toLowerCase().includes("apply_patch") && typeof command === "string") {
+    const touched = Array.from(new Set(
+      command
+        .split("\n")
+        .map((line: string) => {
+          const m = line.match(/^\*{3}\s+(?:Add|Update|Delete)\s+File:\s+(.+)\s*$/);
+          return m?.[1]?.trim();
+        })
+        .filter(Boolean) as string[]
+    ));
+    const short = touched.length ? touched.slice(0, 6).join(", ") + (touched.length > 6 ? ", …" : "") : "unknown files";
+    return { tool, command: touched.length ? short : undefined, summary: `apply_patch | files=${short}` };
+  }
+
   const summaryParts: string[] = [];
   if (command) summaryParts.push(`cmd=${command}`);
   if (payload?.status) summaryParts.push(`status=${payload.status}`);

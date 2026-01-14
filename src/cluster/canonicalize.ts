@@ -1,4 +1,4 @@
-import type { Candidate, CanonicalResult, SessionDigest } from "../shared/schema.js";
+import type { HeuristicCandidate, CanonicalResult, SessionDigest } from "../shared/schema.js";
 import type { Engine } from "../engine/types.js";
 import { buildCanonicalizationPrompt } from "../engine/prompt.js";
 
@@ -41,7 +41,7 @@ function estimateTokens(text: string): number {
 
 export async function canonicalizeCandidates(
   engine: Engine,
-  candidates: Candidate[],
+  candidates: HeuristicCandidate[],
   digestsBySessionId: Map<string, SessionDigest>,
   options?: {
     maxTokens?: number;
@@ -93,7 +93,7 @@ export async function canonicalizeCandidates(
     calls += 1;
     try {
       const result = await retry(() => engine.canonicalize({ candidate, digest }), 2);
-      map.set(candidate.candidateId, result);
+      map.set(candidate.candidateId, result.result);
     } catch {
       failed += 1;
       map.set(candidate.candidateId, {

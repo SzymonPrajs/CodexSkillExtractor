@@ -332,46 +332,46 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-14 — Codex-first mining pipeline (synopses + corpus packets)
 
-- [ ] Add `SessionSynopsis` cache objects:
-  - [ ] define schema + runtime validation
-  - [ ] persist under cache (e.g., `cache/synopses/*.json`)
-  - [ ] build synopses incrementally from `SessionDigest` (or JSONL) without reprocessing unchanged sessions
-- [ ] Implement synopsis extraction policy (Codex-first inputs):
-  - [ ] keep all user inputs (bounded by max chars/messages)
-  - [ ] extract a single “finalOutcome” (prefer explicit summary if present; else last assistant message)
-  - [ ] include light metadata (workdir, turns/tool/images counts, token totals)
-  - [ ] record `redactions[]` explaining what was removed
-- [ ] Implement “noise stripping” heuristics (NOT candidate discovery):
-  - [ ] drop/compact tool outputs (keep tool + command + status only)
-  - [ ] drop/compact patch hunks (`apply_patch`) (keep touched paths + short summary)
-  - [ ] remove repeated environment boilerplate (`<environment_context>`, config echoes)
-  - [ ] compress large code blocks unless they are the final delivered artifact
-- [ ] Add `CorpusPacket` cache objects:
-  - [ ] define schema + runtime validation
-  - [ ] pack many `SessionSynopsis` into a small number of packets sized to the model context window
-  - [ ] deterministic packet hashing so only changed packets are re-mined
-  - [ ] support `md` (default) and `json` packet formats
-  - [ ] add `--packet-max-tokens` for target packet sizing
-- [ ] Implement Codex “map step” mining:
-  - [ ] for each packet, call Codex once to propose candidates (skills/prompts/skip)
-  - [ ] require structured JSON output with `supportingSessions` + evidence quotes
-  - [ ] store per-packet mining results in cache (only re-run changed packets)
-  - [ ] record LLM call counts + tokens used for reporting
-- [ ] Implement optional deep-dive refinement (only when needed):
-  - [ ] if a mined candidate requests more context, fetch bounded excerpts from `SessionDigest`
-  - [ ] re-call Codex to refine that candidate spec (cached)
-- [ ] Implement Codex “reduce step” consolidation:
-  - [ ] merge duplicates across packets
-  - [ ] split overly broad candidates
-  - [ ] output final clusters (or candidates + cluster ids) ready for UI review
-- [ ] Migration deliverable:
-  - [ ] remove “heuristics discover candidates” as the default pipeline
-  - [ ] keep heuristics only as optional noise filters (feature-flagged)
-  - [ ] update README/privacy docs to reflect that synopses/packets (not full transcripts) are sent to Codex
-- [ ] Add new CLI flags from PLAN:
-  - [ ] `--synopsis-mode outcomes-only|balanced`
-  - [ ] `--packet-max-tokens <n>`
-  - [ ] `--mine-mode codex|hybrid`
+- [x] Add `SessionSynopsis` cache objects:
+  - [x] define schema + runtime validation
+  - [x] persist under cache (e.g., `cache/synopses/*.json`)
+  - [x] build synopses incrementally from `SessionDigest` (or JSONL) without reprocessing unchanged sessions
+- [x] Implement synopsis extraction policy (Codex-first inputs):
+  - [x] keep all user inputs (bounded by max chars/messages)
+  - [x] extract a single “finalOutcome” (prefer explicit summary if present; else last assistant message)
+  - [x] include light metadata (workdir, turns/tool/images counts, token totals)
+  - [x] record `redactions[]` explaining what was removed
+- [x] Implement “noise stripping” heuristics (NOT candidate discovery):
+  - [x] drop/compact tool outputs (keep tool + command + status only)
+  - [x] drop/compact patch hunks (`apply_patch`) (keep touched paths + short summary)
+  - [x] remove repeated environment boilerplate (`<environment_context>`, config echoes)
+  - [x] compress large code blocks unless they are the final delivered artifact
+- [x] Add `CorpusPacket` cache objects:
+  - [x] define schema + runtime validation
+  - [x] pack many `SessionSynopsis` into a small number of packets sized to the model context window
+  - [x] deterministic packet hashing so only changed packets are re-mined
+  - [x] support `md` (default) and `json` packet formats
+  - [x] add `--packet-max-tokens` for target packet sizing
+- [x] Implement Codex “map step” mining:
+  - [x] for each packet, call Codex once to propose candidates (skills/prompts/skip)
+  - [x] require structured JSON output with `supportingSessions` + evidence quotes
+  - [x] store per-packet mining results in cache (only re-run changed packets)
+  - [x] record LLM call counts + tokens used for reporting
+- [x] Implement optional deep-dive refinement (only when needed):
+  - [x] if a mined candidate requests more context, fetch bounded excerpts from `SessionDigest`
+  - [x] re-call Codex to refine that candidate spec (cached)
+- [x] Implement Codex “reduce step” consolidation:
+  - [x] merge duplicates across packets
+  - [x] split overly broad candidates
+  - [x] output final clusters (or candidates + cluster ids) ready for UI review
+- [x] Migration deliverable:
+  - [x] remove “heuristics discover candidates” as the default pipeline
+  - [x] keep heuristics only as optional noise filters (feature-flagged)
+  - [x] update README/privacy docs to reflect that synopses/packets (not full transcripts) are sent to Codex
+- [x] Add new CLI flags from PLAN:
+  - [x] `--synopsis-mode outcomes-only|balanced`
+  - [x] `--packet-max-tokens <n>`
+  - [x] `--mine-mode codex|hybrid`
 
 **Definition of done:** Running the default command builds synopses + packets and mines candidates with a small number of Codex calls (packetized), producing clusters for interactive review.
 
@@ -379,27 +379,27 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-15 — TUI parity with PLAN (synopsis/mining stages)
 
-- [ ] Reconcile the current runtime output with the PLAN’s “Terminal UX” spec (choose and document the approach):
-  - [ ] either update implementation to match PLAN
+- [x] Reconcile the current runtime output with the PLAN’s “Terminal UX” spec (choose and document the approach):
+  - [x] either update implementation to match PLAN
   - [ ] or update PLAN to match the intentional implementation differences
-- [ ] Update the stage breakdown to reflect the new Codex-first pipeline:
-  - [ ] parse sessions -> digests
-  - [ ] build synopses
-  - [ ] pack corpus packets
-  - [ ] mine candidates (per packet)
-  - [ ] consolidate clusters (reduce step)
-  - [ ] interactive review + generation
-- [ ] Show “what is being considered” transparently:
-  - [ ] list filters applied (what was removed/kept)
-  - [ ] show how many sessions were scanned vs new/changed vs ignored
-  - [ ] show how many synopses/packets were built and their estimated token sizes
-  - [ ] show LLM call counts + tokens used per stage (mining + consolidation)
-- [ ] Progress UX:
-  - [ ] packet mining progress bar updates in-place (not line-per-update)
-  - [ ] show rate + ETA for long-running stages where possible
-  - [ ] rotate “Suggested now:” titles from the top mined candidates as they emerge
-- [ ] Output mode correctness:
-  - [ ] `--json` produces structured machine-readable output and disables animations
-  - [ ] `--plain` / `--no-ui` disables colors/boxen/spinners cleanly
+- [x] Update the stage breakdown to reflect the new Codex-first pipeline:
+  - [x] parse sessions -> digests
+  - [x] build synopses
+  - [x] pack corpus packets
+  - [x] mine candidates (per packet)
+  - [x] consolidate clusters (reduce step)
+  - [x] interactive review + generation
+- [x] Show “what is being considered” transparently:
+  - [x] list filters applied (what was removed/kept)
+  - [x] show how many sessions were scanned vs new/changed vs ignored
+  - [x] show how many synopses/packets were built and their estimated token sizes
+  - [x] show LLM call counts + tokens used per stage (mining + consolidation)
+- [x] Progress UX:
+  - [x] packet mining progress bar updates in-place (not line-per-update)
+  - [x] show rate + ETA for long-running stages where possible
+  - [x] rotate “Suggested now:” titles from the top mined candidates as they emerge
+- [x] Output mode correctness:
+  - [x] `--json` produces structured machine-readable output and disables animations
+  - [x] `--plain` / `--no-ui` disables colors/boxen/spinners cleanly
 
 **Definition of done:** The terminal experience clearly communicates the new synopsis/packet/mining pipeline and stays visually stable (in-place progress) in a typical interactive terminal.

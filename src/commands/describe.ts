@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Candidate, Cluster } from "../shared/schema.js";
+import type { HeuristicCandidate, Cluster } from "../shared/schema.js";
 
-export function scoreCandidate(candidate: Candidate): number {
+export function scoreCandidate(candidate: HeuristicCandidate): number {
   const s = candidate.signals;
   return (
     s.repeatedLanguageScore +
@@ -18,7 +18,7 @@ export function writeReport(filePath: string, data: unknown): void {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
 }
 
-export function summarizeCandidates(candidates: Candidate[], max = 10): string[] {
+export function summarizeCandidates(candidates: HeuristicCandidate[], max = 10): string[] {
   return candidates
     .sort((a, b) => scoreCandidate(b) - scoreCandidate(a))
     .slice(0, max)

@@ -114,7 +114,8 @@ function shortenPath(p?: string): string {
 }
 
 export function createReporter(opts: ReporterOptions = {}): Reporter {
-  const isFancy = Boolean(process.stdout.isTTY && !opts.plain && !opts.verbose && !opts.json);
+  const isJson = Boolean(opts.json);
+  const isFancy = Boolean(process.stdout.isTTY && !opts.plain && !opts.verbose && !isJson);
   const color = isFancy ? { bold, cyan, dim, green, magenta, yellow } : {
     bold: identity,
     cyan: identity,
@@ -123,6 +124,44 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
     magenta: identity,
     yellow: identity
   };
+
+  const emitJson = (event: string, data: Record<string, unknown>) => {
+    console.log(JSON.stringify({ event, ...data }));
+  };
+
+  if (isJson) {
+    return {
+      isFancy: false,
+      header: (info) => emitJson("header", info as any),
+      section: (title) => emitJson("section", { title }),
+      scanOverview: (overview) => emitJson("scan_overview", overview as any),
+      digestOverview: (overview) => emitJson("session_metrics", overview as any),
+      info: (message) => emitJson("log", { level: "info", message }),
+      warn: (message) => emitJson("log", { level: "warn", message }),
+      error: (message) => emitJson("log", { level: "error", message }),
+      startProgress: (label, total) => {
+        emitJson("progress_start", { stage: label, total });
+        return {
+          update: (value, extras) => {
+            if (value === total || value % 50 === 0 || value === 1) {
+              emitJson("progress", { stage: label, value, total, ...extras });
+            }
+          },
+          stop: (summary) => emitJson("progress_end", { stage: label, total, summary })
+        };
+      },
+      startSpinner: (label) => {
+        emitJson("spinner_start", { label });
+        return {
+          succeed: (text) => emitJson("spinner_end", { label, status: "ok", text }),
+          fail: (text) => emitJson("spinner_end", { label, status: "error", text }),
+          stop: (text) => emitJson("spinner_end", { label, status: "stop", text })
+        };
+      },
+      suggested: (titles) => emitJson("suggested", { titles }),
+      endSummary: (summary) => emitJson("run_summary", summary as any)
+    };
+  }
 
   const header = (info: HeaderInfo) => {
     const icon = "*";
@@ -183,7 +222,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
 
   const digestOverview = (overview: DigestOverview) => {
     const totalTurns = overview.userMessages + overview.assistantMessages;
-    const messageLine = `Turns: ${formatNumber(totalTurns)} | user ${formatNumber(overview.userMessages)} | assistant ${formatNumber(overview.assistantMessages)} | reasoning ${formatNumber(overview.assistantReasoning)}`;
+    const messageLine = `Turns: ${formatNumber(totalTurns)} | user ${formatNumber(overview.userMessages)} | assistant ${formatNumber(overview.assistantMessages)} | reasoning items ${formatNumber(overview.assistantReasoning)}`;
     let toolLine = `Tool calls: ${formatNumber(overview.toolCalls)}`;
     if (overview.toolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.toolOutputs)})`;
     if (overview.customToolCalls > 0 || overview.customToolOutputs > 0) {
@@ -191,7 +230,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       if (overview.customToolOutputs > 0) toolLine += ` (outputs ${formatNumber(overview.customToolOutputs)})`;
     }
     const mediaLine = `Images: ${formatNumber(overview.images)} | Text parts: in ${formatNumber(overview.inputTextParts)} | out ${formatNumber(overview.outputTextParts)}`;
-    const tokenLine = `Tokens: input ${formatTokens(overview.tokens.input)} (cached ${formatTokens(overview.tokens.cachedInput)}) | output ${formatTokens(overview.tokens.output)} | reasoning ${formatTokens(overview.tokens.reasoning)} | total ${formatTokens(overview.tokens.total)}`;
+    const tokenLine = `Tokens: input ${formatTokens(overview.tokens.input)} (cached ${formatTokens(overview.tokens.cachedInput)}) | output ${formatTokens(overview.tokens.output)} | reasoning ${formatTokens(overview.tokens.reasoning)} | tool ${formatTokens(overview.tokens.tool)} | total ${formatTokens(overview.tokens.total)}`;
     console.log(`  ${messageLine}`);
     console.log(`  ${toolLine}`);
     console.log(`  ${mediaLine}`);

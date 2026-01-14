@@ -1,4 +1,4 @@
-import type { Cluster, Candidate } from "../shared/schema.js";
+import type { Cluster, HeuristicCandidate } from "../shared/schema.js";
 import type { Engine } from "../engine/types.js";
 import { validateOrThrow } from "../shared/validate.js";
 import { CanonicalResultSchema } from "../shared/schema.js";
@@ -10,7 +10,7 @@ function normalizeTitle(title: string): string {
 export async function refineClusters(
   engine: Engine,
   clusters: Cluster[],
-  candidates: Candidate[]
+  candidates: HeuristicCandidate[]
 ): Promise<Cluster[]> {
   const candidateById = new Map(candidates.map((c) => [c.candidateId, c]));
   const refined: Cluster[] = [];
@@ -23,9 +23,9 @@ export async function refineClusters(
 
     const memberCandidates = cluster.memberCandidateIds
       .map((id) => candidateById.get(id))
-      .filter(Boolean) as Candidate[];
+      .filter(Boolean) as HeuristicCandidate[];
 
-    const pseudoCandidate: Candidate = {
+    const pseudoCandidate: HeuristicCandidate = {
       schemaVersion: 1,
       createdAt: new Date().toISOString(),
       candidateId: cluster.clusterId,
@@ -43,18 +43,18 @@ export async function refineClusters(
 
     try {
       const result = await engine.canonicalize({ candidate: pseudoCandidate });
-      validateOrThrow(CanonicalResultSchema, result, "CanonicalResult");
+      validateOrThrow(CanonicalResultSchema, result.result, "CanonicalResult");
       refined.push({
         ...cluster,
-        recommendedOutput: result.classification,
+        recommendedOutput: result.result.classification,
         canonical: {
-          title: result.title,
-          description: result.description,
-          intent: result.intent,
-          triggerHints: result.triggerHints,
-          inputs: result.inputs,
-          outputs: result.outputs,
-          limitations: result.limitations
+          title: result.result.title,
+          description: result.result.description,
+          intent: result.result.intent,
+          triggerHints: result.result.triggerHints,
+          inputs: result.result.inputs,
+          outputs: result.result.outputs,
+          limitations: result.result.limitations
         }
       });
     } catch {

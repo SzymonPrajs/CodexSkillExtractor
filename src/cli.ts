@@ -5,11 +5,14 @@ import { execa } from "execa";
 import os from "node:os";
 import { createLogger } from "./shared/logger.js";
 import { getCodexPaths, resolveCodexHome, ensureDir } from "./shared/paths.js";
+import { validateOrThrow } from "./shared/validate.js";
 import { scanSessions } from "./scan/scan.js";
 import { diffManifest } from "./scan/manifest.js";
 import { FileCache } from "./cache/fileCache.js";
 import { parseRolloutFile } from "./parse/parseSession.js";
 import { fileContainsPattern } from "./parse/ignore.js";
+import { buildSynopsisFromDigest } from "./parse/synopsis.js";
+import { packetizeSynopsesWithContents } from "./parse/packets.js";
 import { extractCandidates } from "./cluster/extractCandidates.js";
 import { sha1 } from "./shared/hash.js";
 import { canonicalizeCandidates } from "./cluster/canonicalize.js";
@@ -19,6 +22,8 @@ import { refineClusters } from "./cluster/refineClusters.js";
 import { SdkEngine } from "./engine/sdkEngine.js";
 import { AppServerEngine } from "./engine/appServerEngine.js";
 import type { Engine } from "./engine/types.js";
+import type { EngineUsage } from "./engine/types.js";
+import { mineCandidatesFromPackets, consolidateCandidatesToClusters, summarizeMiningCorpus, CandidateDraftSchema } from "./engine/mining.js";
 import { runInteractiveSelection } from "./ui/interactive.js";
 import type { ClusterDecision } from "./ui/interactive.js";
 import { createReporter } from "./ui/reporter.js";
@@ -27,7 +32,7 @@ import { generatePrompt, generateSkill } from "./engine/generateArtifacts.js";
 import { evaluateSkill } from "./engine/evaluate.js";
 import { summarizeCandidates, summarizeClusters, writeReport } from "./commands/describe.js";
 import { computeDigestMetrics } from "./shared/metrics.js";
-import type { Candidate, Cluster } from "./shared/schema.js";
+import type { Candidate, HeuristicCandidate, SessionDigest, SessionSynopsis, CorpusPacket, Cluster } from "./shared/schema.js";
 import type { Manifest } from "./cache/types.js";
 import type { ScanResult, ScanStats } from "./scan/scan.js";
 
@@ -56,6 +61,10 @@ cli.option("--out <dir>", "Write generated artifacts to this directory");
 cli.option("--install <mode>", "repo|user|none|interactive", { default: "interactive" });
 cli.option("--max-sessions <n>", "Limit sessions processed", { default: "0" });
 cli.option("--max-tokens <n>", "Budget LLM tokens across canonicalization", { default: "0" });
+cli.option("--mine-mode <mode>", "codex|hybrid", { default: "codex" });
+cli.option("--synopsis-mode <mode>", "outcomes-only|balanced", { default: "balanced" });
+cli.option("--packet-max-tokens <n>", "Target max tokens per corpus packet", { default: "180000" });
+cli.option("--packet-format <format>", "md|json", { default: "md" });
 cli.option("--redact-urls", "Redact URLs in cached text", { default: false });
 cli.option("--redact-secrets", "Redact secrets in cached text", { default: true });
 cli.option("--refine-clusters", "Use Codex to refine cluster canonical summaries", { default: false });
@@ -110,7 +119,7 @@ type DigestBuildResult = {
 };
 
 type CandidateBuildResult = DigestBuildResult & {
-  candidates: Candidate[];
+  candidates: HeuristicCandidate[];
   candidatesUpToDate: boolean;
 };
 
@@ -235,6 +244,11 @@ async function buildDigests(
       newOrChanged: diff.newOrChanged.length,
       ignored
     });
+    if (ignored) {
+      reporter.info(
+        `Ignored breakdown: path ${scanStats.ignoredPath} | date ${scanStats.ignoredDate} | invalid-date ${scanStats.ignoredInvalidDate}`
+      );
+    }
     reporter.info(`Source: ${path.join(codexHome, "sessions")}`);
     if (options.ignorePath) reporter.info(`Ignore path contains: ${options.ignorePath}`);
     if (options.ignoreContent) reporter.info("Ignore content: regex provided");
@@ -317,15 +331,15 @@ async function buildCandidates(
   const logger = createLogger({ verbose: options.verbose, json: options.json });
   const digest = digestResult ?? await buildDigests(options, reporter);
   const { cache } = digest;
-  const digests = cache.listDigests();
-  const digestKeys = cache.listDigestKeys();
-  const digestKeysHash = sha1(digestKeys.sort().join("|"));
-  const index = cache.readCandidatesIndex();
+  const digestKeys = getActiveDigestKeys(digest.manifest);
+  const digests = loadActiveDigests(cache, digest.manifest);
+  const digestKeysHash = sha1([...digestKeys].sort().join("|"));
+  const index = cache.readHeuristicCandidatesIndex();
   if (index && index.digestKeysHash === digestKeysHash) {
     if (options.verbose || options.json) logger.info("Candidates are up to date.");
     return {
       ...digest,
-      candidates: cache.listCandidates(),
+      candidates: cache.listHeuristicCandidates(),
       candidatesUpToDate: true
     };
   }
@@ -333,9 +347,9 @@ async function buildCandidates(
   const spinner = reporter?.startSpinner(candidateLabel);
   const candidates = extractCandidates(digests);
   for (const candidate of candidates) {
-    cache.writeCandidate(candidate);
+    cache.writeHeuristicCandidate(candidate);
   }
-  cache.writeCandidatesIndex({
+  cache.writeHeuristicCandidatesIndex({
     schemaVersion: 1,
     createdAt: index?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -368,6 +382,15 @@ function truncateLabel(value: string, max = 48): string {
   return `${value.slice(0, Math.max(0, max - 3))}...`;
 }
 
+function formatDurationSeconds(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 async function buildClusters(
   options: any,
   reporter?: Reporter,
@@ -390,7 +413,7 @@ async function buildClusters(
     };
   }
 
-  const digestsBySession = new Map(cache.listDigests().map((d) => [d.sessionId, d]));
+  const digestsBySession = new Map(loadActiveDigests(cache, result.manifest).map((d) => [d.sessionId, d]));
   const engine = createEngine(options);
   const progress = reporter?.startProgress(canonicalLabel, candidates.length);
   const { map: canonicalMap, stats: canonicalStats } = await canonicalizeCandidates(engine, candidates, digestsBySession, {
@@ -431,6 +454,373 @@ async function buildClusters(
   };
 }
 
+type SynopsisBuildResult = DigestBuildResult & {
+  synopses: SessionSynopsis[];
+  synopsisKeys: string[];
+  synopsesUpToDate: boolean;
+  synopsisOptionsHash: string;
+};
+
+type PacketBuildResult = SynopsisBuildResult & {
+  packets: CorpusPacket[];
+  packetsUpToDate: boolean;
+  packetOptionsHash: string;
+};
+
+type MiningBuildResult = PacketBuildResult & {
+  candidates: Candidate[];
+  miningUpToDate: boolean;
+  miningCalls: number;
+  miningUsage: EngineUsage | null;
+};
+
+type CodexClustersBuildResult = MiningBuildResult & {
+  clusters: Cluster[];
+  clustersUpToDate: boolean;
+  reduceCalls: number;
+  reduceUsage: EngineUsage | null;
+};
+
+function getActiveDigestKeys(manifest: Manifest): string[] {
+  return Object.values(manifest.entries).map((e) => e.rolloutKey);
+}
+
+function loadActiveDigests(cache: FileCache, manifest: Manifest): SessionDigest[] {
+  const byKey = new Map(Object.values(manifest.entries).map((e) => [e.rolloutKey, e]));
+  const digests: SessionDigest[] = [];
+  for (const key of getActiveDigestKeys(manifest)) {
+    const digest = cache.readDigest(key);
+    if (!digest) continue;
+    const entry = byKey.get(key);
+    if (!entry) continue;
+    digests.push(digest);
+  }
+  return digests;
+}
+
+function loadSynopses(cache: FileCache, keys: string[]): SessionSynopsis[] {
+  const synopses: SessionSynopsis[] = [];
+  for (const key of keys) {
+    const synopsis = cache.readSynopsis(key);
+    if (synopsis) synopses.push(synopsis);
+  }
+  return synopses;
+}
+
+function loadPackets(cache: FileCache, packetIds: string[]): CorpusPacket[] {
+  const packets: CorpusPacket[] = [];
+  for (const id of packetIds) {
+    const packet = cache.readPacket(id);
+    if (packet) packets.push(packet);
+  }
+  return packets;
+}
+
+function usageTokenTotals(usage: EngineUsage | null): { input: number; cached: number; output: number; total: number } {
+  const input = usage?.inputTokens || 0;
+  const cached = usage?.cachedInputTokens || 0;
+  const output = usage?.outputTokens || 0;
+  return { input, cached, output, total: input + cached + output };
+}
+
+function usageToMiningIndexUsage(usage: EngineUsage | null): { inputTokens: number; cachedInputTokens: number; outputTokens: number } {
+  return {
+    inputTokens: usage?.inputTokens || 0,
+    cachedInputTokens: usage?.cachedInputTokens || 0,
+    outputTokens: usage?.outputTokens || 0
+  };
+}
+
+function synopsisOptionsHash(options: any): string {
+  return sha1(JSON.stringify({ mode: String(options.synopsisMode || "balanced") }));
+}
+
+function packetOptionsHash(options: any): string {
+  return sha1(JSON.stringify({
+    maxTokens: Number(options.packetMaxTokens || 0),
+    format: String(options.packetFormat || "md")
+  }));
+}
+
+async function buildSynopses(
+  options: any,
+  reporter?: Reporter,
+  digestResult?: DigestBuildResult,
+  label = "Building synopses"
+): Promise<SynopsisBuildResult> {
+  const digest = digestResult ?? await buildDigests(options, reporter);
+  const cache = digest.cache;
+  const keys = getActiveDigestKeys(digest.manifest);
+  const digestKeysHash = sha1([...keys].sort().join("|"));
+  const optionsHash = synopsisOptionsHash(options);
+
+  const index = cache.readSynopsesIndex();
+  const shouldRebuildAll = Boolean(index && index.optionsHash !== optionsHash);
+  if (index && index.digestKeysHash === digestKeysHash && index.optionsHash === optionsHash) {
+    return {
+      ...digest,
+      synopses: loadSynopses(cache, index.synopsisKeys),
+      synopsisKeys: index.synopsisKeys,
+      synopsesUpToDate: true,
+      synopsisOptionsHash: optionsHash
+    };
+  }
+
+  const digestsByKey = new Map(Object.values(digest.manifest.entries).map((e) => [e.rolloutKey, e]));
+  const progress = reporter?.startProgress(label, keys.length);
+  let processed = 0;
+
+  for (const key of keys) {
+    const existing = cache.readSynopsis(key);
+    if (existing && !shouldRebuildAll) {
+      processed += 1;
+      progress?.update(processed);
+      continue;
+    }
+    const entry = digestsByKey.get(key);
+    const digestObj = cache.readDigest(key);
+    if (!entry || !digestObj) {
+      processed += 1;
+      progress?.update(processed, { detail: "missing digest" });
+      continue;
+    }
+    const synopsis = buildSynopsisFromDigest(digestObj, {
+      mode: options.synopsisMode === "outcomes-only" ? "outcomes-only" : "balanced"
+    });
+    cache.writeSynopsis(key, synopsis);
+    processed += 1;
+    progress?.update(processed);
+  }
+
+  progress?.stop(`Built synopses for ${processed} sessions.`);
+  cache.writeSynopsesIndex({
+    schemaVersion: 1,
+    createdAt: index?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    digestKeysHash,
+    optionsHash,
+    synopsisKeys: keys
+  });
+
+  return {
+    ...digest,
+    synopses: loadSynopses(cache, keys),
+    synopsisKeys: keys,
+    synopsesUpToDate: false,
+    synopsisOptionsHash: optionsHash
+  };
+}
+
+async function buildPackets(
+  options: any,
+  reporter?: Reporter,
+  synopsisResult?: SynopsisBuildResult,
+  label = "Packing corpus"
+): Promise<PacketBuildResult> {
+  const syn = synopsisResult ?? await buildSynopses(options, reporter);
+  const cache = syn.cache;
+  const synopsisKeysHash = sha1([...syn.synopsisKeys].sort().join("|"));
+  const optionsHash = packetOptionsHash(options);
+  const index = cache.readPacketsIndex();
+
+  if (index && index.synopsisKeysHash === synopsisKeysHash && index.optionsHash === optionsHash) {
+    return {
+      ...syn,
+      packets: loadPackets(cache, index.packetIds),
+      packetsUpToDate: true,
+      packetOptionsHash: optionsHash
+    };
+  }
+
+  const codexHome = resolveCodexHome(options.codexHome);
+  const packetsDir = path.join(getCodexPaths(codexHome).cacheDir, "packets");
+  const maxTokens = Number(options.packetMaxTokens || 180000);
+  const format = options.packetFormat === "json" ? "json" : "md";
+
+  const spinner = reporter?.startSpinner(label);
+  const grouped = packetizeSynopsesWithContents(syn.synopses, { maxTokens, format, packetsDir });
+  for (const { packet, contents } of grouped) {
+    cache.writePacket(packet, contents);
+  }
+  cache.writePacketsIndex({
+    schemaVersion: 1,
+    createdAt: index?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    synopsisKeysHash,
+    optionsHash,
+    packetIds: grouped.map((g) => g.packet.packetId)
+  });
+  spinner?.succeed(`Packed ${grouped.length} corpus packets.`);
+
+  return {
+    ...syn,
+    packets: grouped.map((g) => g.packet),
+    packetsUpToDate: false,
+    packetOptionsHash: optionsHash
+  };
+}
+
+async function mineCandidates(
+  options: any,
+  reporter?: Reporter,
+  packetResult?: PacketBuildResult,
+  label = "Mining candidates"
+): Promise<MiningBuildResult> {
+  const result = packetResult ?? await buildPackets(options, reporter);
+  const cache = result.cache;
+  const packets = result.packets;
+  const packetIdsHash = sha1(packets.map((p) => p.packetId).sort().join("|"));
+  const index = cache.readMiningIndex();
+
+  if (index && index.packetIdsHash === packetIdsHash) {
+    return {
+      ...result,
+      candidates: cache.listCandidates(),
+      miningUpToDate: true,
+      miningCalls: index.llm?.calls || 0,
+      miningUsage: index.llm
+        ? { inputTokens: index.llm.inputTokens, cachedInputTokens: index.llm.cachedInputTokens, outputTokens: index.llm.outputTokens }
+        : null
+    };
+  }
+
+  const digests = loadActiveDigests(cache, result.manifest);
+  const digestsBySessionId = new Map(digests.map((d) => [d.sessionId, d]));
+  const packetsWithContents = packets
+    .map((packet) => ({ packetId: packet.packetId, contents: cache.readPacketContents(packet) || "" }))
+    .filter((p) => p.contents.trim().length > 0);
+
+  const progress = reporter?.startProgress(label, packetsWithContents.length);
+  const engine = createEngine(options);
+  const startedAt = Date.now();
+  const totalPackets = packetsWithContents.length;
+
+  const { candidates, stats } = await mineCandidatesFromPackets({
+    engine,
+    packets: packetsWithContents,
+    digestsBySessionId,
+    readPacketResult: (packetId) => cache.readPacketMiningResult(packetId),
+    writePacketResult: (packetId, candidateIds, usage) => {
+      cache.writePacketMiningResult({
+        schemaVersion: 1,
+        createdAt: new Date().toISOString(),
+        packetId,
+        candidateIds,
+        llm: usage ? usageToMiningIndexUsage(usage) : undefined
+      });
+    },
+    readCandidate: (id) => cache.readCandidate(id),
+    writeCandidate: (candidate) => cache.writeCandidate(candidate),
+    readRefinement: (candidateId, inputHash) => {
+      const existing = cache.readCandidateRefinement(candidateId);
+      if (!existing || existing.inputHash !== inputHash) return null;
+      try {
+        validateOrThrow(CandidateDraftSchema, existing.draft, "CandidateDraft");
+        return existing.draft as any;
+      } catch {
+        return null;
+      }
+    },
+    writeRefinement: (candidateId, inputHash, draft, usage) => {
+      cache.writeCandidateRefinement({
+        schemaVersion: 1,
+        createdAt: new Date().toISOString(),
+        candidateId,
+        inputHash,
+        draft,
+        llm: usage ? usageToMiningIndexUsage(usage) : undefined
+      });
+    },
+    onProgress: (p) => {
+      const totals = usageTokenTotals(p.usage);
+      const elapsed = (Date.now() - startedAt) / 1000;
+      const rate = elapsed > 0 ? p.processed / elapsed : 0;
+      const eta = rate > 0 ? (totalPackets - p.processed) / rate : 0;
+      const etaLabel = p.processed < totalPackets ? `eta ${formatDurationSeconds(eta)}` : "eta 0:00";
+      const rateLabel = rate > 0 ? `${rate.toFixed(2)} pkt/s` : "0 pkt/s";
+      const tokenLabel = p.usage
+        ? `tokens ${formatCompact(totals.total)} | calls ${p.calls} | ${rateLabel} | ${etaLabel}`
+        : `calls ${p.calls} | ${rateLabel} | ${etaLabel}`;
+      const detail = p.suggestedTitles[0] ? truncateLabel(p.suggestedTitles[0], 60) : undefined;
+      progress?.update(p.processed, { detail, extra: tokenLabel });
+    }
+  });
+
+  progress?.stop(`Mined ${candidates.length} candidates.`);
+
+  cache.writeMiningIndex({
+    schemaVersion: 1,
+    createdAt: index?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    packetIdsHash,
+    candidateIds: candidates.map((c) => c.candidateId),
+    llm: stats.usage
+      ? { calls: stats.calls, ...usageToMiningIndexUsage(stats.usage) }
+      : { calls: stats.calls, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
+  });
+
+  return {
+    ...result,
+    candidates,
+    miningUpToDate: false,
+    miningCalls: stats.calls,
+    miningUsage: stats.usage
+  };
+}
+
+async function buildCodexClusters(
+  options: any,
+  reporter?: Reporter,
+  miningResult?: MiningBuildResult,
+  label = "Consolidating clusters"
+): Promise<CodexClustersBuildResult> {
+  const result = miningResult ?? await mineCandidates(options, reporter);
+  const cache = result.cache;
+  const candidates = result.candidates;
+  const candidateIdsHash = sha1(candidates.map((c) => c.candidateId).sort().join("|"));
+  const index = cache.readClustersIndex();
+
+  if (index && index.candidateIdsHash === candidateIdsHash) {
+    return {
+      ...result,
+      clusters: cache.listClusters(),
+      clustersUpToDate: true,
+      reduceCalls: 0,
+      reduceUsage: null
+    };
+  }
+
+  const spinner = reporter?.startSpinner(label);
+  const engine = createEngine(options);
+  const consolidated = await consolidateCandidatesToClusters({
+    engine,
+    candidates,
+    onProgress: (p) => {
+      if (!p.usage) return;
+      const totals = usageTokenTotals(p.usage);
+      spinner?.stop(`Consolidating clusters (tokens ${formatCompact(totals.total)}, calls ${p.calls})`);
+    }
+  });
+  spinner?.succeed(`Built ${consolidated.clusters.length} clusters.`);
+
+  for (const cluster of consolidated.clusters) cache.writeCluster(cluster);
+  cache.writeClustersIndex({
+    schemaVersion: 1,
+    createdAt: index?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    candidateIdsHash,
+    clusterIds: consolidated.clusters.map((c) => c.clusterId)
+  });
+
+  return {
+    ...result,
+    clusters: consolidated.clusters,
+    clustersUpToDate: false,
+    reduceCalls: consolidated.calls,
+    reduceUsage: consolidated.usage
+  };
+}
+
 async function runEndToEnd(options: any) {
   const reporter = createReporterFromOptions(options);
   const scanResult = await scanSessions({
@@ -451,14 +841,25 @@ async function runEndToEnd(options: any) {
     until: scanResult.stats.maxDate || options.until
   });
   reporter.section("Pipeline");
-  reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
-  reporter.info("[2/5] Extract candidates -> detect reusable patterns");
-  reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
-  reporter.info("[4/5] Cluster -> dedupe similar candidates");
-  reporter.info("[5/5] Review -> interactive selection + generation");
+  const mineMode = options.mineMode === "hybrid" ? "hybrid" : "codex";
+  if (mineMode === "codex") {
+    reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
+    reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
+    reporter.info("[3/6] Pack corpus -> packets sized for context");
+    reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
+    reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
+    reporter.info("[6/6] Review -> interactive selection + generation");
+  } else {
+    reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
+    reporter.info("[2/5] Extract candidates -> heuristics (legacy)");
+    reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
+    reporter.info("[4/5] Cluster -> dedupe similar candidates");
+    reporter.info("[5/5] Review -> interactive selection + generation");
+  }
 
-  const digestResult = await buildDigests(options, reporter, "[1/5] Parsing sessions", scanResult);
-  const digests = digestResult.cache.listDigests();
+  const digestLabel = mineMode === "codex" ? "[1/6] Parsing sessions" : "[1/5] Parsing sessions";
+  const digestResult = await buildDigests(options, reporter, digestLabel, scanResult);
+  const digests = loadActiveDigests(digestResult.cache, digestResult.manifest);
   const digestMetrics = computeDigestMetrics(digests);
   reporter.section("Session details");
   reporter.digestOverview({
@@ -493,27 +894,70 @@ async function runEndToEnd(options: any) {
     reporter.info(`Ignored by filters: content ${digestResult.skippedContent} | workdir ${digestResult.skippedWorkdir}`);
   }
 
-  const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
-  if (candidateResult.candidatesUpToDate) {
-    reporter.info("Candidates are up to date.");
-  }
-  reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
-  reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
+  let clusters: Cluster[] = [];
 
-  const clusterResult = await buildClusters(
-    options,
-    reporter,
-    candidateResult,
-    "[3/5] Canonicalizing",
-    "[4/5] Clustering"
-  );
-  if (clusterResult.clustersUpToDate) {
-    reporter.info("Clusters are up to date.");
-  }
+  if (mineMode === "codex") {
+    const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
+    reporter.section("Corpus overview");
+    const corpus = summarizeMiningCorpus(synResult.synopses);
+    reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
+    reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
+    const redactionKeys = Object.keys(corpus.redactions);
+    if (redactionKeys.length) {
+      reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
+    } else {
+      reporter.info("Filters applied: none");
+    }
 
-  let clusters = clusterResult.clusters;
-  reporter.info(`Clusters ready: ${clusters.length}`);
-  reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
+    const packetResult = await buildPackets(options, reporter, synResult, "[3/6] Packing corpus");
+    const avg = packetResult.packets.length
+      ? Math.round(packetResult.packets.reduce((sum, p) => sum + p.estimatedTokens, 0) / packetResult.packets.length)
+      : 0;
+    reporter.info(`Packets: ${packetResult.packets.length} (target max ${formatCompact(Number(options.packetMaxTokens || 0))} tokens)`);
+    if (avg) reporter.info(`Avg packet size (est): ${formatCompact(avg)} tokens`);
+
+    const miningResult = await mineCandidates(options, reporter, packetResult, "[4/6] Mining candidates");
+    const miningTotals = usageTokenTotals(miningResult.miningUsage);
+    reporter.info(
+      `Mined candidates: ${miningResult.candidates.length} (calls ${miningResult.miningCalls}, ` +
+      `tokens in ${formatCompact(miningTotals.input + miningTotals.cached)} ` +
+      `out ${formatCompact(miningTotals.output)} total ${formatCompact(miningTotals.total)})`
+    );
+
+    const clusterResult = await buildCodexClusters(options, reporter, miningResult, "[5/6] Consolidating clusters");
+    const reduceTotals = usageTokenTotals(clusterResult.reduceUsage);
+    if (clusterResult.reduceCalls) {
+      reporter.info(
+        `Consolidation: calls ${clusterResult.reduceCalls}, ` +
+        `tokens in ${formatCompact(reduceTotals.input + reduceTotals.cached)} ` +
+        `out ${formatCompact(reduceTotals.output)} total ${formatCompact(reduceTotals.total)}`
+      );
+    }
+    clusters = clusterResult.clusters;
+    reporter.info(`Clusters ready: ${clusters.length}`);
+    reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
+  } else {
+    const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
+    if (candidateResult.candidatesUpToDate) {
+      reporter.info("Candidates are up to date.");
+    }
+    reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
+    reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
+
+    const clusterResult = await buildClusters(
+      options,
+      reporter,
+      candidateResult,
+      "[3/5] Canonicalizing",
+      "[4/5] Clustering"
+    );
+    if (clusterResult.clustersUpToDate) {
+      reporter.info("Clusters are up to date.");
+    }
+    clusters = clusterResult.clusters;
+    reporter.info(`Clusters ready: ${clusters.length}`);
+    reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
+  }
   const suggestedTitles = [...clusters]
     .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
     .slice(0, 3)

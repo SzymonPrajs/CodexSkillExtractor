@@ -1,5 +1,5 @@
 import { sha1 } from "../shared/hash.js";
-import type { SessionDigest, Candidate, EvidenceSchema } from "../shared/schema.js";
+import type { SessionDigest, HeuristicCandidate } from "../shared/schema.js";
 
 const SUCCESS_PATTERNS = [/\bthanks\b/i, /\bworks\b/i, /\bperfect\b/i, /\bthat helps\b/i];
 
@@ -32,8 +32,8 @@ function hasSuccessSignal(text: string): boolean {
   return SUCCESS_PATTERNS.some((re) => re.test(text));
 }
 
-export function extractCandidates(digests: SessionDigest[]): Candidate[] {
-  const candidates: Candidate[] = [];
+export function extractCandidates(digests: SessionDigest[]): HeuristicCandidate[] {
+  const candidates: HeuristicCandidate[] = [];
   const templateMap = new Map<string, Array<{ digest: SessionDigest; text: string; position: number }>>();
 
   for (const digest of digests) {
@@ -159,7 +159,7 @@ export function extractCandidates(digests: SessionDigest[]): Candidate[] {
     }
   }
 
-  const deduped = new Map<string, Candidate>();
+  const deduped = new Map<string, HeuristicCandidate>();
   for (const cand of candidates) {
     if (!deduped.has(cand.candidateId)) deduped.set(cand.candidateId, cand);
   }

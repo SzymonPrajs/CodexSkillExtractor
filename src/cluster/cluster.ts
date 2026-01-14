@@ -1,5 +1,5 @@
 import { sha1 } from "../shared/hash.js";
-import type { Candidate, Cluster, CanonicalResult } from "../shared/schema.js";
+import type { HeuristicCandidate, Cluster, CanonicalResult } from "../shared/schema.js";
 
 const STOP_WORDS = new Set(["the", "a", "an", "and", "to", "for", "with", "of", "in", "on", "is", "be", "by"]);
 
@@ -22,7 +22,7 @@ function triggerHintsFromTitle(title: string): string[] {
     .slice(0, 4);
 }
 
-function embeddingSignature(candidate: Candidate): string {
+function embeddingSignature(candidate: HeuristicCandidate): string {
   const text = candidate.evidence.map((e) => e.excerpt).join(" ");
   const tokens = text
     .toLowerCase()
@@ -35,11 +35,11 @@ function embeddingSignature(candidate: Candidate): string {
 }
 
 export function clusterCandidates(
-  candidates: Candidate[],
+  candidates: HeuristicCandidate[],
   canonicalMap: Map<string, CanonicalResult>,
   opts: { useEmbeddings?: boolean } = {}
 ): Cluster[] {
-  const groups = new Map<string, Candidate[]>();
+  const groups = new Map<string, HeuristicCandidate[]>();
 
   for (const cand of candidates) {
     const canonical = canonicalMap.get(cand.candidateId);

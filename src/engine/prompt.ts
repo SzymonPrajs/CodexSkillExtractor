@@ -1,6 +1,6 @@
-import type { Candidate, SessionDigest } from "../shared/schema.js";
+import type { HeuristicCandidate, SessionDigest } from "../shared/schema.js";
 
-export function buildCanonicalizationPrompt(candidate: Candidate, context?: { digest?: SessionDigest }): string {
+export function buildCanonicalizationPrompt(candidate: HeuristicCandidate, context?: { digest?: SessionDigest }): string {
   const evidence = candidate.evidence
     .map((ev, i) => `(${i + 1}) [session ${ev.sessionId}] ${ev.excerpt}`)
     .join("\n");
