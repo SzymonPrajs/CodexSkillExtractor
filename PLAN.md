@@ -417,6 +417,14 @@ Proposed user-facing options (pick one as the final default later):
 
 This should remain the **primary** path for typical usage, while other subcommands stay available for testing/debugging.
 
+**Build separation requirement (update):**
+
+* The single-command flow should **not** build; it should run cleanly and immediately.
+* `npm run extract_codex_skills` should call `node dist/cli.js` only.
+* `npm run build` remains explicit.
+* If `dist/` is missing in a dev checkout, print a friendly, short message:
+  “Build required: run `npm run build` first.”
+
 ### Suggested CLI flags
 
 * `--codex-home <path>`: override `~/.codex`
@@ -463,6 +471,76 @@ This should remain the **primary** path for typical usage, while other subcomman
 5. **Done + next steps**
 
    * instruct user to restart Codex (skills/prompt docs mention restart/reload)
+
+### Terminal UX (state-of-the-art design)
+
+Goal: replace raw JSON logging with a clean, modern, highly readable TUI-style output that feels “premium” while staying fast and compatible with CI/non‑TTY.
+
+**Principles**
+
+* **Quiet by default**: no raw JSON logs; reserve structured logs for `--verbose` or `--json`.
+* **Single-screen clarity**: show a branded header, then concise status blocks.
+* **Progress-first**: show progress bars/spinners for long stages and instant summaries for short ones.
+* **Signal > noise**: highlight only the most meaningful counts (sessions, candidates, clusters, selected outputs).
+* **TTY-aware**: degrade gracefully to plain text when not a TTY or when `--no-ui` is set.
+
+**Visual layout concept (sample)**
+
+```
+╭────────────────────────────────────────────────────────────╮
+│  ⌁ Codex Skill Extractor                                   │
+│  Turn your Codex history into reusable skills & prompts    │
+│  Model: gpt-5.2  ·  Reasoning: medium  ·  Engine: SDK       │
+╰────────────────────────────────────────────────────────────╯
+
+Scan overview
+  Sessions found: 684  ·  New/changed: 684  ·  Ignored: 12
+  Turns: 9,142 (user 3,461 · assistant 5,681)  ·  Tool calls: 418
+  Tokens (visible): in 2.1M · out 1.6M · total 3.7M
+  Notes: “Reasoning tokens” aren’t recorded in session logs.
+
+Stage progress
+  [1/5] Parsing sessions      ████████████░░  521/684
+  [2/5] Extracting candidates █████████░░░░░  145 found
+  [3/5] Canonicalizing        ⏳  18/145  ·  tokens 48k / 200k
+  [4/5] Clustering            ✔  37 clusters
+  [5/5] Ready for review      ✔  37 clusters (interactive)
+
+Suggested now: “Repo bootstrapping checklist”, “API test harness setup”, …
+```
+
+**Header + branding**
+
+* Small ASCII/Unicode logo (one line), short tagline.
+* Show model, reasoning effort, engine, date range, codex home path (truncated).
+* Use `boxen` or a custom border; color via `kleur`/`colorette` (fallback to plain).
+
+**Progress behavior**
+
+* Use `ora` for spinners and `cli-progress` (or `log-update`) for bars.
+* For heavy loops (parsing sessions, canonicalization), show **counts + rate + ETA**.
+* Canonicalization stage should show **token budget used/remaining** and **LLM calls**.
+* Rotate “Suggested now:” titles from the top clusters as they emerge.
+
+**Metrics to display**
+
+* Sessions found, new/changed, skipped (by ignore rules).
+* Turns (user/assistant split), tool calls, and “thinking” lines if detectable.
+* Tokens in/out/total from logs (if present); otherwise report “N/A”.
+* LLM usage: calls, total tokens used, elapsed time, budget remaining.
+
+**End-of-run summary**
+
+* Generated: X skills, Y prompts, Z skipped.
+* Written to: repo/user/custom output paths.
+* Next step: “Restart Codex to load new skills/prompts.”
+
+**Tooling suggestion (UX stack)**
+
+* `@inquirer/prompts` for selection/edit steps (already chosen).
+* `ora` for spinners; `cli-progress` for bars; `log-update` for single‑line updates.
+* `kleur`/`colorette` for colors; optional `boxen` for header.
+* Provide `--plain` or `--no-ui` to disable animations and color.
 
 ---
 
