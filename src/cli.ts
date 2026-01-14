@@ -69,7 +69,7 @@ cli.option("--use-embeddings", "Use a lightweight embedding signature for cluste
 cli.option("--verbose", "Verbose logging", { default: false });
 cli.option("--json", "Emit JSON logs", { default: false });
 cli.option("--plain", "Disable fancy output", { default: false });
-cli.option("--no-ui", "Disable fancy output", { default: false });
+cli.option("--no-ui", "Disable fancy output");
 cli.option("--reset-cache", "Clear cache before running", { default: false });
 
 function parseYears(value: string): number[] {
@@ -88,7 +88,7 @@ function parseIgnorePaths(value: string): string[] {
 }
 
 function createReporterFromOptions(options: any) {
-  const noUi = Boolean(options.noUi || options.ui === false);
+  const noUi = Boolean(options.ui === false || options.noUi === true);
   const plain = Boolean(
     options.plain ||
     noUi ||

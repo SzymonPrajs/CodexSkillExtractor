@@ -171,6 +171,9 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
 
   const section = (title: string) => {
     console.log(`\n${color.bold(title)}`);
+    if (isFancy) {
+      console.log(color.dim("-".repeat(Math.min(64, Math.max(12, title.length + 4)))));
+    }
   };
 
   const scanOverview = (overview: ScanOverview) => {
@@ -233,7 +236,11 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
       format: `${color.cyan("{stage}")} |{bar}| {value}/{total} {extra}`,
       barCompleteChar: "#",
       barIncompleteChar: "-",
-      hideCursor: true
+      hideCursor: true,
+      forceRedraw: true,
+      clearOnComplete: false,
+      stopOnComplete: false,
+      fps: 8
     }, Presets.shades_classic);
 
     bar.start(total, 0, { stage: label, extra: "" });
