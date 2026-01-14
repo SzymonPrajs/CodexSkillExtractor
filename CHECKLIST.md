@@ -10,22 +10,22 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-0 — Repo bootstrap + packaging (run via `npx`)
 
-- [ ] Choose baseline Node version policy (Node 20+ minimum; recommend current Active LTS), document it in `package.json` + README.
-- [ ] Initialize npm package metadata (`name`, `version`, `license`, `repository`, `bin`).
-- [ ] Add TypeScript toolchain (`typescript`, `tsx` for dev, `tsup`/`tsc` for build) and a NodeNext/ESM-compatible `tsconfig.json`.
-- [ ] Create entrypoint CLI (`src/cli.ts`) and a build output target (`dist/cli.js`).
-- [ ] Wire `"bin"` to the compiled entrypoint and verify `npx`/local `npm link` execution works.
-- [ ] Add basic logging utility (levels: `info/warn/error/debug`) and a `--verbose` flag.
-- [ ] Add a help screen and version flag (`--help`, `--version`).
-- [ ] Add a “self-check” command (`scan --self-check` or `doctor`) that validates:
-  - [ ] Codex home resolution works
-  - [ ] sessions directory exists
-  - [ ] `codex` binary is available (or show actionable error)
-  - [ ] basic filesystem permissions are OK for cache/output directories
-- [ ] Add minimal scripts:
-  - [ ] `npm run build`
-  - [ ] `npm run typecheck`
-  - [ ] `npm run lint` (only if you choose to set up linting; keep it minimal)
+- [x] Choose baseline Node version policy (Node 20+ minimum; recommend current Active LTS), document it in `package.json` + README.
+- [x] Initialize npm package metadata (`name`, `version`, `license`, `repository`, `bin`).
+- [x] Add TypeScript toolchain (`typescript`, `tsx` for dev, `tsup`/`tsc` for build) and a NodeNext/ESM-compatible `tsconfig.json`.
+- [x] Create entrypoint CLI (`src/cli.ts`) and a build output target (`dist/cli.js`).
+- [x] Wire `"bin"` to the compiled entrypoint and verify `npx`/local `npm link` execution works.
+- [x] Add basic logging utility (levels: `info/warn/error/debug`) and a `--verbose` flag.
+- [x] Add a help screen and version flag (`--help`, `--version`).
+- [x] Add a “self-check” command (`scan --self-check` or `doctor`) that validates:
+  - [x] Codex home resolution works
+  - [x] sessions directory exists
+  - [x] `codex` binary is available (or show actionable error)
+  - [x] basic filesystem permissions are OK for cache/output directories
+- [x] Add minimal scripts:
+  - [x] `npm run build`
+  - [x] `npm run typecheck`
+  - [x] `npm run lint` (only if you choose to set up linting; keep it minimal)
 
 **Definition of done:** `npx codex-skill-extractor --help` runs and shows a coherent CLI skeleton; build produces `dist/`.
 
@@ -33,23 +33,23 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-1 — Session scanning + manifest
 
-- [ ] Implement Codex home resolution order:
-  - [ ] `--codex-home`
-  - [ ] `process.env.CODEX_HOME`
-  - [ ] default to `~/.codex`
-- [ ] Implement year filtering (`--years 2025,2026` default).
-- [ ] Implement file discovery for `sessions/YYYY/MM/DD/rollout-*.jsonl` (glob/walk; prefer `tinyglobby` or `fast-glob`).
-- [ ] Produce a deterministic manifest entry per rollout file:
-  - [ ] absolute path
-  - [ ] path relative to Codex home
-  - [ ] size
-  - [ ] mtime
-  - [ ] inferred date from directory structure
-  - [ ] stable session identifier strategy documented in code
-- [ ] Add `scan` command that prints:
-  - [ ] total matching files found
-  - [ ] how many are new/changed vs cache (when cache exists)
-  - [ ] a short summary of paths (with an option `--list` for full output)
+- [x] Implement Codex home resolution order:
+  - [x] `--codex-home`
+  - [x] `process.env.CODEX_HOME`
+  - [x] default to `~/.codex`
+- [x] Implement year filtering (`--years 2025,2026` default).
+- [x] Implement file discovery for `sessions/YYYY/MM/DD/rollout-*.jsonl` (glob/walk; prefer `tinyglobby` or `fast-glob`).
+- [x] Produce a deterministic manifest entry per rollout file:
+  - [x] absolute path
+  - [x] path relative to Codex home
+  - [x] size
+  - [x] mtime
+  - [x] inferred date from directory structure
+  - [x] stable session identifier strategy documented in code
+- [x] Add `scan` command that prints:
+  - [x] total matching files found
+  - [x] how many are new/changed vs cache (when cache exists)
+  - [x] a short summary of paths (with an option `--list` for full output)
 
 **Definition of done:** `scan` produces a correct count + stable manifest from a real `~/.codex/sessions` tree.
 
@@ -57,24 +57,24 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-2 — Cache foundation (JSON files default)
 
-- [ ] Decide cache backend (default: file-based JSON); document rationale.
-- [ ] Create cache directory under `${CODEX_HOME}/skill-extractor/`.
-- [ ] Implement schema versioning/migrations strategy for cache.
-- [ ] Set up runtime validation for cached objects (prefer TypeBox + Ajv so TS types + JSON Schema stay aligned).
-- [ ] Store the rollout file manifest in cache keyed by a change detector (tuple or hash).
-- [ ] Implement “new or changed rollout files” detection.
-- [ ] Ensure rerun is incremental (skip unchanged files).
-- [ ] Add a `cache:reset` or `--reset-cache` option (safe, explicit).
-- [ ] Implement a simple JSON cache layout:
-  - [ ] `cache/meta.json` (schema + generator versions)
-  - [ ] `cache/manifest.json` (rollout file manifest)
-  - [ ] `cache/digests/*.json`
-  - [ ] `cache/candidates/*.json`
-  - [ ] `cache/clusters/*.json`
-- [ ] Write cache files atomically (tmp file + rename) to avoid corruption on crash.
-- [ ] Prefer per-object JSON files over JSONL (JSONL requires index/compaction for updates).
-- [ ] Optional: add small index files for fast listing (so UI doesn’t scan every object).
-- [ ] Optional: define a `CacheBackend` interface so SQLite/DuckDB can be added later without rewriting the pipeline.
+- [x] Decide cache backend (default: file-based JSON); document rationale.
+- [x] Create cache directory under `${CODEX_HOME}/skill-extractor/`.
+- [x] Implement schema versioning/migrations strategy for cache.
+- [x] Set up runtime validation for cached objects (prefer TypeBox + Ajv so TS types + JSON Schema stay aligned).
+- [x] Store the rollout file manifest in cache keyed by a change detector (tuple or hash).
+- [x] Implement “new or changed rollout files” detection.
+- [x] Ensure rerun is incremental (skip unchanged files).
+- [x] Add a `cache:reset` or `--reset-cache` option (safe, explicit).
+- [x] Implement a simple JSON cache layout:
+  - [x] `cache/meta.json` (schema + generator versions)
+  - [x] `cache/manifest.json` (rollout file manifest)
+  - [x] `cache/digests/*.json`
+  - [x] `cache/candidates/*.json`
+  - [x] `cache/clusters/*.json`
+- [x] Write cache files atomically (tmp file + rename) to avoid corruption on crash.
+- [x] Prefer per-object JSON files over JSONL (JSONL requires index/compaction for updates).
+- [x] Optional: add small index files for fast listing (so UI doesn’t scan every object).
+- [x] Optional: define a `CacheBackend` interface so SQLite/DuckDB can be added later without rewriting the pipeline.
 
 **Definition of done:** Second run of `scan` is significantly faster and reports `0` new/changed when nothing changed.
 
@@ -82,23 +82,23 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-3 — JSONL streaming parser → `SessionDigest`
 
-- [ ] Implement a streaming JSONL reader (line-by-line, no whole-file load).
-- [ ] Define typed events and a resilient parse strategy:
-  - [ ] handle invalid JSON lines gracefully (count + warn; do not crash unless configured)
-  - [ ] handle unexpectedly large lines (truncate safely for summaries)
-- [ ] Implement thin extraction to `SessionDigest`:
-  - [ ] user prompts
-  - [ ] assistant summaries (if present / derivable from event types)
-  - [ ] assistant plan text (if present)
-  - [ ] tool call summaries (tool, command, exit code, trimmed output)
-  - [ ] token usage totals when available
-- [ ] Extract working directory (if present in environment context).
-- [ ] Persist `SessionDigest` in cache per rollout file.
-- [ ] Add redaction pass before persistence and/or before LLM calls (document chosen point):
-  - [ ] API keys and common secret patterns
-  - [ ] emails
-  - [ ] obvious credential-like env var dumps
-  - [ ] optional: URLs/domains, controlled by flag
+- [x] Implement a streaming JSONL reader (line-by-line, no whole-file load).
+- [x] Define typed events and a resilient parse strategy:
+  - [x] handle invalid JSON lines gracefully (count + warn; do not crash unless configured)
+  - [x] handle unexpectedly large lines (truncate safely for summaries)
+- [x] Implement thin extraction to `SessionDigest`:
+  - [x] user prompts
+  - [x] assistant summaries (if present / derivable from event types)
+  - [x] assistant plan text (if present)
+  - [x] tool call summaries (tool, command, exit code, trimmed output)
+  - [x] token usage totals when available
+- [x] Extract working directory (if present in environment context).
+- [x] Persist `SessionDigest` in cache per rollout file.
+- [x] Add redaction pass before persistence and/or before LLM calls (document chosen point):
+  - [x] API keys and common secret patterns
+  - [x] emails
+  - [x] obvious credential-like env var dumps
+  - [x] optional: URLs/domains, controlled by flag
 
 **Definition of done:** A sampled set of sessions produces stable digests; rerun yields identical digests for unchanged logs.
 
@@ -106,20 +106,22 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-4 — Candidate discovery (heuristics-only) → `Candidate`
 
-- [ ] Implement candidate object model (`Candidate`) and persistence.
-- [ ] Implement heuristics detectors (each adds evidence + signals):
-  - [ ] repeated prompt template detection (prompt-likeness)
-  - [ ] “user taught the agent” detection (skill-likeness)
-  - [ ] tool-heavy workflow detection (skill-likeness)
-  - [ ] high-effort session detection (turn count / token usage / duration)
-  - [ ] success confirmation detection (“that works”, etc.)
-- [ ] Implement scoring + ranking across candidates.
-- [ ] Implement candidate evidence excerpt extraction:
-  - [ ] short excerpts (bounded length)
-  - [ ] include a `position` within the session
-- [ ] Add `candidates` command:
-  - [ ] prints totals + top-N candidates with “why detected” signals
-  - [ ] optionally outputs JSON report to disk (`--out report.json`)
+## MVP-4 — Candidate discovery (heuristics-only) → `Candidate`
+
+- [x] Implement candidate object model (`Candidate`) and persistence.
+- [x] Implement heuristics detectors (each adds evidence + signals):
+  - [x] repeated prompt template detection (prompt-likeness)
+  - [x] “user taught the agent” detection (skill-likeness)
+  - [x] tool-heavy workflow detection (skill-likeness)
+  - [x] high-effort session detection (turn count / token usage / duration)
+  - [x] success confirmation detection (“that works”, etc.)
+- [x] Implement scoring + ranking across candidates.
+- [x] Implement candidate evidence excerpt extraction:
+  - [x] short excerpts (bounded length)
+  - [x] include a `position` within the session
+- [x] Add `candidates` command:
+  - [x] prints totals + top-N candidates with “why detected” signals
+  - [x] optionally outputs JSON report to disk (`--out report.json`)
 
 **Definition of done:** On real sessions, candidates look plausible and are supported by readable evidence excerpts.
 
@@ -127,26 +129,28 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-5 — Engine integration (Codex) + structured canonicalization
 
-- [ ] Implement engine abstraction with two backends:
-  - [ ] `sdk` backend (primary; `@openai/codex-sdk`)
-  - [ ] `app-server` backend (optional; experimental)
-- [ ] Default `--engine` to `sdk` and keep `app-server` opt-in.
-- [ ] Implement model selection flags (`--model`, `--reasoning-effort`) and propagate to engine.
-- [ ] Implement token-saving input builder:
-  - [ ] include 1–5 evidence snippets
-  - [ ] include a small surrounding window from `SessionDigest`
-  - [ ] include heuristic signals and counts
-- [ ] Define a structured output schema for canonicalization (JSON), at least:
-  - [ ] classify: `skill | prompt | skip`
-  - [ ] canonical intent statement
-  - [ ] draft name + description
-  - [ ] trigger hints
-  - [ ] inputs/outputs
-  - [ ] limitations/warnings
-- [ ] Validate structured outputs (schema validation) and handle failures:
-  - [ ] retry strategy (bounded)
-  - [ ] fall back to “skip” with diagnostics when unrecoverable
-- [ ] Persist canonical results per candidate and/or per cluster pre-group.
+## MVP-5 — Engine integration (Codex) + structured canonicalization
+
+- [x] Implement engine abstraction with two backends:
+  - [x] `sdk` backend (primary; `@openai/codex-sdk`)
+  - [x] `app-server` backend (optional; experimental)
+- [x] Default `--engine` to `sdk` and keep `app-server` opt-in.
+- [x] Implement model selection flags (`--model`, `--reasoning-effort`) and propagate to engine.
+- [x] Implement token-saving input builder:
+  - [x] include 1–5 evidence snippets
+  - [x] include a small surrounding window from `SessionDigest`
+  - [x] include heuristic signals and counts
+- [x] Define a structured output schema for canonicalization (JSON), at least:
+  - [x] classify: `skill | prompt | skip`
+  - [x] canonical intent statement
+  - [x] draft name + description
+  - [x] trigger hints
+  - [x] inputs/outputs
+  - [x] limitations/warnings
+- [x] Validate structured outputs (schema validation) and handle failures:
+  - [x] retry strategy (bounded)
+  - [x] fall back to “skip” with diagnostics when unrecoverable
+- [x] Persist canonical results per candidate and/or per cluster pre-group.
 
 **Definition of done:** A small batch run produces canonical JSON results deterministically enough to drive clustering/UI.
 
@@ -154,21 +158,23 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-6 — Similarity clustering + dedupe → `Cluster`
 
-- [ ] Implement local similarity pre-clustering:
-  - [ ] title token overlap + n-gram hashes (cheap baseline)
-  - [ ] optional: embeddings hook (feature-flagged)
-- [ ] Implement cluster materialization:
-  - [ ] `Cluster` object with canonical summary
-  - [ ] member candidate IDs
-  - [ ] aggregated evidence and stats (session count, member count)
-- [ ] Implement optional Codex refinement step per rough cluster:
-  - [ ] merge decisions
-  - [ ] suggested merged canonical skill/prompt
-  - [ ] suggested differentiation when not merged
-- [ ] Persist clusters in cache.
-- [ ] Add `clusters` command:
-  - [ ] list clusters sorted by value/confidence
-  - [ ] show evidence snippets and why-clustered summary
+## MVP-6 — Similarity clustering + dedupe → `Cluster`
+
+- [x] Implement local similarity pre-clustering:
+  - [x] title token overlap + n-gram hashes (cheap baseline)
+  - [x] optional: embeddings hook (feature-flagged)
+- [x] Implement cluster materialization:
+  - [x] `Cluster` object with canonical summary
+  - [x] member candidate IDs
+  - [x] aggregated evidence and stats (session count, member count)
+- [x] Implement optional Codex refinement step per rough cluster:
+  - [x] merge decisions
+  - [x] suggested merged canonical skill/prompt
+  - [x] suggested differentiation when not merged
+- [x] Persist clusters in cache.
+- [x] Add `clusters` command:
+  - [x] list clusters sorted by value/confidence
+  - [x] show evidence snippets and why-clustered summary
 
 **Definition of done:** Clusters reduce obvious duplicates without merging unrelated behaviors.
 
@@ -176,20 +182,22 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-7 — Interactive TUI (human-in-the-loop selection)
 
-- [ ] Implement interactive flow:
-  - [ ] scan summary screen (counts + new/changed)
-  - [ ] cluster list with filtering/search
-  - [ ] per-cluster detail view (evidence + canonical intent + signals)
-- [ ] Implement per-cluster decisions:
-  - [ ] generate skill
-  - [ ] generate prompt
-  - [ ] skip
-  - [ ] merge with another cluster (or mark “merge later”)
-  - [ ] edit (name/description/trigger hints)
-- [ ] Implement install location choices:
-  - [ ] skill: repo-scoped `.codex/skills/...` vs user-scoped `~/.codex/skills/...`
-  - [ ] prompt: `~/.codex/prompts/<name>.md`
-- [ ] Persist decisions to cache so reruns resume.
+## MVP-7 — Interactive TUI (human-in-the-loop selection)
+
+- [x] Implement interactive flow:
+  - [x] scan summary screen (counts + new/changed)
+  - [x] cluster list with filtering/search
+  - [x] per-cluster detail view (evidence + canonical intent + signals)
+- [x] Implement per-cluster decisions:
+  - [x] generate skill
+  - [x] generate prompt
+  - [x] skip
+  - [x] merge with another cluster (or mark “merge later”)
+  - [x] edit (name/description/trigger hints)
+- [x] Implement install location choices:
+  - [x] skill: repo-scoped `.codex/skills/...` vs user-scoped `~/.codex/skills/...`
+  - [x] prompt: `~/.codex/prompts/<name>.md`
+- [x] Persist decisions to cache so reruns resume.
 
 **Definition of done:** A user can select a subset, edit fields, and proceed to generation without manual file edits.
 
@@ -197,34 +205,36 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-8 — Skill generation (`SKILL.md`) + validation + install
 
-- [ ] Implement output generator for repo-scoped and user-scoped skills:
-  - [ ] `.codex/skills/<skill-name>/SKILL.md`
-  - [ ] `~/.codex/skills/<skill-name>/SKILL.md`
-- [ ] Enforce YAML front matter requirements:
-  - [ ] `name` ≤ 100 chars, single-line
-  - [ ] `description` ≤ 500 chars, single-line
-  - [ ] deterministic formatting (stable key order)
-- [ ] Use `yaml` for parsing/printing front matter deterministically (avoid hand-rolled YAML).
-- [ ] Implement optional directories if needed:
-  - [ ] `scripts/`
-  - [ ] `references/`
-  - [ ] `assets/`
-- [ ] Add provenance metadata (extra YAML keys or a JSON sidecar).
-- [ ] Implement a linter that fails fast for malformed skills:
-  - [ ] multiline YAML values
-  - [ ] missing `---` delimiters
-  - [ ] invalid UTF-8
-  - [ ] symlink checks (reject/skip)
-- [ ] Implement “safe write” behavior:
-  - [ ] write to temp directory
-  - [ ] validate
-  - [ ] atomic move into final location
-- [ ] Implement conflict resolution options:
-  - [ ] overwrite
-  - [ ] rename (`-v2`)
-  - [ ] merge into existing (can be a later MVP if complex)
-  - [ ] skip
-- [ ] Print clear post-install instructions (restart/reload Codex).
+## MVP-8 — Skill generation (`SKILL.md`) + validation + install
+
+- [x] Implement output generator for repo-scoped and user-scoped skills:
+  - [x] `.codex/skills/<skill-name>/SKILL.md`
+  - [x] `~/.codex/skills/<skill-name>/SKILL.md`
+- [x] Enforce YAML front matter requirements:
+  - [x] `name` ≤ 100 chars, single-line
+  - [x] `description` ≤ 500 chars, single-line
+  - [x] deterministic formatting (stable key order)
+- [x] Use `yaml` for parsing/printing front matter deterministically (avoid hand-rolled YAML).
+- [x] Implement optional directories if needed:
+  - [x] `scripts/`
+  - [x] `references/`
+  - [x] `assets/`
+- [x] Add provenance metadata (extra YAML keys or a JSON sidecar).
+- [x] Implement a linter that fails fast for malformed skills:
+  - [x] multiline YAML values
+  - [x] missing `---` delimiters
+  - [x] invalid UTF-8
+  - [x] symlink checks (reject/skip)
+- [x] Implement “safe write” behavior:
+  - [x] write to temp directory
+  - [x] validate
+  - [x] atomic move into final location
+- [x] Implement conflict resolution options:
+  - [x] overwrite
+  - [x] rename (`-v2`)
+  - [x] merge into existing (can be a later MVP if complex)
+  - [x] skip
+- [x] Print clear post-install instructions (restart/reload Codex).
 
 **Definition of done:** Selecting “generate skill” creates valid on-disk skills that Codex can load after restart.
 
@@ -232,13 +242,15 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-9 — Prompt generation (custom prompts)
 
-- [ ] Implement prompt generator:
-  - [ ] write to `~/.codex/prompts/<prompt-name>.md`
-  - [ ] include YAML front matter (`description`, optional `argument-hint`)
-  - [ ] include body template with placeholders
-- [ ] Enforce “top-level only” constraint (no directories).
-- [ ] Implement conflict resolution (overwrite/rename/skip).
-- [ ] Print invocation help (`/prompts:<name>` + restart note).
+## MVP-9 — Prompt generation (custom prompts)
+
+- [x] Implement prompt generator:
+  - [x] write to `~/.codex/prompts/<prompt-name>.md`
+  - [x] include YAML front matter (`description`, optional `argument-hint`)
+  - [x] include body template with placeholders
+- [x] Enforce “top-level only” constraint (no directories).
+- [x] Implement conflict resolution (overwrite/rename/skip).
+- [x] Print invocation help (`/prompts:<name>` + restart note).
 
 **Definition of done:** Selecting “generate prompt” produces a usable prompt file visible in Codex after restart.
 
@@ -246,11 +258,14 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-10 — End-to-end run (“default” command)
 
-- [ ] Add a top-level command (e.g., `run`) that executes the full pipeline:
-  - [ ] scan → digest → candidates → canonicalize → cluster → interactive UI → generate/install
-- [ ] Add `--dry-run` mode that never writes skills/prompts.
-- [ ] Add `--max-sessions` and `--max-tokens` guardrails.
-- [ ] Add deterministic reporting output (e.g., `${CODEX_HOME}/skill-extractor/reports/...`).
+## MVP-10 — End-to-end run (“default” command)
+
+- [x] Add a top-level command (e.g., `run`) that executes the full pipeline:
+  - [x] scan → digest → candidates → canonicalize → cluster → interactive UI → generate/install
+- [x] Add `--dry-run` mode that never writes skills/prompts.
+- [x] Add `--max-sessions` and `--max-tokens` guardrails.
+- [x] Add deterministic reporting output (e.g., `${CODEX_HOME}/skill-extractor/reports/...`).
+- [x] Add a single interactive “do it all” entrypoint command (e.g., `extract_codex_skills`) as the primary UX path, with aliases for `npx` and `npm run`.
 
 **Definition of done:** Running `npx codex-skill-extractor` completes an end-to-end experience for a small sample.
 
@@ -258,12 +273,12 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-11 — Quality checks + evaluation loop (optional but recommended)
 
-- [ ] Implement deterministic preflight validations before writing outputs.
-- [ ] Implement optional “does this trigger” evaluation:
-  - [ ] generate a small prompt per skill
-  - [ ] run Codex with skills enabled (engine choice)
-  - [ ] detect whether the skill was selected/used (best-effort)
-- [ ] Record evaluation outcomes to cache for ranking.
+- [x] Implement deterministic preflight validations before writing outputs.
+- [x] Implement optional “does this trigger” evaluation:
+  - [x] generate a small prompt per skill
+  - [x] run Codex with skills enabled (engine choice)
+  - [x] detect whether the skill was selected/used (best-effort)
+- [x] Record evaluation outcomes to cache for ranking.
 
 **Definition of done:** You can run a validation mode that provides confidence the generated skills are actually used.
 
@@ -271,15 +286,17 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-12 — Privacy + safety hardening
 
-- [ ] Ensure default behavior is local-only (except the Codex calls you explicitly run).
-- [ ] Expand redaction options + toggles (`--redact-secrets` on/off; include/exclude patterns).
-- [ ] Add ignore rules:
-  - [ ] skip sessions from certain working directories
-  - [ ] skip sessions matching content patterns
-- [ ] Add a README section explaining:
-  - [ ] what files are read
-  - [ ] what is sent to Codex
-  - [ ] how to control redaction/ignores
+## MVP-12 — Privacy + safety hardening
+
+- [x] Ensure default behavior is local-only (except the Codex calls you explicitly run).
+- [x] Expand redaction options + toggles (`--redact-secrets` on/off; include/exclude patterns).
+- [x] Add ignore rules:
+  - [x] skip sessions from certain working directories
+  - [x] skip sessions matching content patterns
+- [x] Add a README section explaining:
+  - [x] what files are read
+  - [x] what is sent to Codex
+  - [x] how to control redaction/ignores
 
 **Definition of done:** A cautious user can run safely without accidentally sending secrets or irrelevant sessions.
 
@@ -287,10 +304,12 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-13 — Polish + release readiness
 
-- [ ] Add concise README usage examples (scan, run, dry-run, install targets).
-- [ ] Add error handling that prints actionable next steps (not stack traces by default).
-- [ ] Add basic telemetry-free “diagnostics bundle” output (optional) for bug reports.
-- [ ] Ensure package `files` whitelist is correct for publish.
+## MVP-13 — Polish + release readiness
+
+- [x] Add concise README usage examples (scan, run, dry-run, install targets).
+- [x] Add error handling that prints actionable next steps (not stack traces by default).
+- [x] Add basic telemetry-free “diagnostics bundle” output (optional) for bug reports.
+- [x] Ensure package `files` whitelist is correct for publish.
 - [ ] Verify on a clean machine-like environment:
   - [ ] install from local tarball
   - [ ] run `npx` entrypoint

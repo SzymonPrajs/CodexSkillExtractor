@@ -407,6 +407,16 @@ src/
 npx codex-skill-extractor
 ```
 
+**Single-command interactive entrypoint (requested):**
+
+Provide a *single* “do it all” command that runs the full interactive flow end‑to‑end.
+Proposed user-facing options (pick one as the final default later):
+
+* `npx extract_codex_skills` (alias that maps to the same CLI)
+* `npm run extract_codex_skills` (script alias that runs the default `run`)
+
+This should remain the **primary** path for typical usage, while other subcommands stay available for testing/debugging.
+
 ### Suggested CLI flags
 
 * `--codex-home <path>`: override `~/.codex`
