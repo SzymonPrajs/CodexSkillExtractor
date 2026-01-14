@@ -1,6 +1,8 @@
 # CodexSkillExtractor — Implementation Plan
 
 > Goal: turn your existing Codex chat history into **reusable, versioned “skills” and/or “custom prompts”** that you can install into Codex so future tasks become faster, more reliable, and less repetitive—without stuffing giant histories into context.
+>
+> **Agent instruction:** After implementing *any* step/MVP described in this plan, immediately update `CHECKLIST.md` by ticking off the corresponding checklist items (and add brief notes when needed) before moving on.
 
 ---
 
