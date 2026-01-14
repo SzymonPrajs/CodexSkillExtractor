@@ -87,6 +87,26 @@ function parseIgnorePaths(value: string): string[] {
     .filter(Boolean);
 }
 
+function syncSdkCodexHomeAuth(codexHome: string, sdkCodexHome: string): void {
+  const files: Array<{ name: string; mode?: number }> = [
+    { name: "auth.json", mode: 0o600 },
+    { name: "config.toml" },
+    { name: "config.json" }
+  ];
+
+  for (const file of files) {
+    const src = path.join(codexHome, file.name);
+    if (!fs.existsSync(src)) continue;
+    const dest = path.join(sdkCodexHome, file.name);
+    try {
+      fs.copyFileSync(src, dest);
+      if (file.mode != null) fs.chmodSync(dest, file.mode);
+    } catch {
+      // Best-effort: allow env-based auth (OPENAI_API_KEY/CODEX_API_KEY) to still work.
+    }
+  }
+}
+
 function createReporterFromOptions(options: any) {
   const noUi = Boolean(options.ui === false || options.noUi === true);
   const plain = Boolean(
@@ -137,9 +157,16 @@ async function runSelfCheck(codexHome: string, stateDir: string, reporter?: Repo
     if (reporter) reporter.warn("codex binary not found in PATH. (This is OK; the extractor uses the Codex SDK.)");
     else console.warn("codex binary not found in PATH. (This is OK; the extractor uses the Codex SDK.)");
   }
+  const hasEnvAuth = Boolean(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY);
+  const authPath = path.join(paths.codexHome, "auth.json");
+  if (!hasEnvAuth && !fs.existsSync(authPath)) {
+    if (reporter) reporter.warn("No Codex auth found (missing ~/.codex/auth.json and no OPENAI_API_KEY/CODEX_API_KEY). Mining will fail.");
+    else console.warn("No Codex auth found (missing ~/.codex/auth.json and no OPENAI_API_KEY/CODEX_API_KEY). Mining will fail.");
+  }
   ensureDir(state.cacheDir);
   ensureDir(state.reportsDir);
   ensureDir(state.sdkCodexHome);
+  syncSdkCodexHomeAuth(paths.codexHome, state.sdkCodexHome);
   if (reporter) reporter.info("Self-check OK.");
   else console.log("Self-check OK.");
 }
@@ -298,9 +325,11 @@ async function buildDigests(
 }
 
 function createEngine(options: any): Engine {
+  const codexHome = resolveCodexHome(options.codexHome);
   const stateDir = resolveStateDir(options.stateDir);
   const sdkCodexHome = getExtractorPaths(stateDir).sdkCodexHome;
   ensureDir(sdkCodexHome);
+  syncSdkCodexHomeAuth(codexHome, sdkCodexHome);
   const config = {
     model: options.model,
     reasoningEffort: options.reasoningEffort,
