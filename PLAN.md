@@ -18,7 +18,7 @@
 
    * **Codex skills**: saved as `SKILL.md` bundles under `.codex/skills/<skill-name>/` (repo-scoped) or `~/.codex/skills/<skill-name>/` (user-scoped).
    * **Codex custom prompts**: saved as Markdown files under `~/.codex/prompts/` (user-only, invoked explicitly as slash commands).
-6. Uses **Codex locally** (via `codex app-server` as requested; with an optional “SDK mode” fallback) to do the heavy summarization + skill drafting, using your existing Codex authentication and your chosen model (default `gpt-5.2` with **medium** reasoning effort).
+6. Uses **Codex locally** (default: official **Codex SDK**; optional experimental `codex app-server` backend) to do the heavy summarization + skill drafting, using your existing Codex authentication and your chosen model (default `gpt-5.2` with **medium** reasoning effort).
 7. Implements **incremental caching** so reruns only process new/changed session logs.
 
 ---
@@ -143,7 +143,7 @@ CodexSkillExtractor will implement a model selector, defaulting to:
 
 4. **LLM Summarizer & Canonicalizer**
 
-   * uses **Codex** (app-server preferred) to:
+   * uses **Codex** (SDK preferred; optional app-server backend) to:
 
      * summarize candidate tasks into canonical forms
      * propose skill/prompt boundaries
@@ -174,10 +174,10 @@ CodexSkillExtractor will implement a model selector, defaulting to:
 
 ## Data structures + JSON schema (intermediate cache objects)
 
-These are the core **intermediate objects** persisted between stages (either as JSON blobs in SQLite, or as standalone JSON files if you choose the “simple cache” route). Treat these as an on-disk contract:
+These are the core **intermediate objects** persisted between stages (as standalone JSON files by default; optionally backed by a database later). Treat these as an on-disk contract:
 
 * include a `schemaVersion` field for migrations
-* validate at read/write boundaries (e.g., with `ajv`) so corrupted caches fail fast
+* validate at read/write boundaries (e.g., with `ajv`, ideally from shared TypeBox schemas) so corrupted caches fail fast
 
 ### SessionDigest (thin session index)
 
@@ -389,7 +389,7 @@ src/
   cluster/      # heuristics + similarity + cluster materialization
   engine/       # app-server + SDK backends; structured output adapters
   ui/           # interactive terminal UI flows (cluster review + edits)
-  cache/        # sqlite + migrations + schema validation helpers
+  cache/        # file-based cache (JSON) + migrations + schema validation helpers
   shared/       # paths, logging, types, small utilities
 ```
 
@@ -414,7 +414,7 @@ npx codex-skill-extractor
 * `--since YYYY-MM-DD` / `--until YYYY-MM-DD`: finer filters (optional feature)
 * `--model <name>`: model selector (default `gpt-5.2`)
 * `--reasoning-effort low|medium|high`: default `medium`
-* `--engine app-server|sdk`: default `app-server` (but support `sdk` fallback)
+* `--engine sdk|app-server`: default `sdk` (recommended); keep `app-server` as an experimental backend
 * `--dry-run`: generate a report, don’t write skills
 * `--out <dir>`: write generated skill artifacts somewhere else first
 * `--install repo|user|none`: default interactive
@@ -462,14 +462,23 @@ npx codex-skill-extractor
 
 ### 0.1 Choose stack
 
-* Node.js 18+ (aligns with Codex SDK requirement; also modern ESM support)
+* Node.js **20+ minimum**, target the current Active LTS when possible (Node **24** as of early 2026)
 * TypeScript for safety when parsing JSONL and emitting files
+* Build/run tooling (recommended):
+
+  * dev runner: `tsx` (fast) or Node’s built-in `--watch`
+  * build: `tsup` (esbuild-powered) or plain `tsc` (simpler, slower)
 * Suggested libraries:
 
-  * CLI args: `commander` or `yargs`
-  * Interactive UI: `inquirer`, `@inquirer/prompts`, or `enquirer`
-  * File globbing: `fast-glob`
+  * CLI args: `cac` (lightweight) or `commander` (feature-rich); avoid `yargs` unless you need its ecosystem
+  * Interactive UI: `@inquirer/prompts` (modern Inquirer) or `@clack/prompts` (lightweight); use `ink` only if you need a full React TUI
+  * File discovery: `tinyglobby` (minimal + fast) or `fast-glob`
   * Streaming JSONL parsing: custom line reader + `JSON.parse` with try/catch
+  * Schema/types: `@sinclair/typebox` + `ajv` (single source of truth for TS types + JSON Schema); alternative: `zod`
+  * Cache: file-based JSON (default; portable; zero native deps); keep a DB backend optional if needed later
+  * Logging: `pino` (fast) or a small custom logger
+  * YAML: `yaml` (preferred over `js-yaml`)
+  * Child processes: `execa` (better ergonomics than raw `spawn`)
 
 ### 0.2 Package setup
 
@@ -546,13 +555,31 @@ Recommended:
 
 * `${CODEX_HOME}/skill-extractor/`
 
-  * `cache.sqlite` (or `cache.json` if you want simplicity)
+  * `cache/` (recommended; file-based JSON cache)
   * `reports/` (optional)
 
-SQLite is better because:
+Recommended JSON cache layout (fast enough, easy to inspect, no DB required):
 
-* you can store many candidates and query clusters efficiently
-* incremental updates are cleaner
+* `${CODEX_HOME}/skill-extractor/cache/meta.json` (schema versions, generator version)
+* `${CODEX_HOME}/skill-extractor/cache/manifest.json` (rollout file manifest + change keys)
+* `${CODEX_HOME}/skill-extractor/cache/digests/<rollout_file_key>.json` (SessionDigest)
+* `${CODEX_HOME}/skill-extractor/cache/candidates/<candidateId>.json` (Candidate)
+* `${CODEX_HOME}/skill-extractor/cache/clusters/<clusterId>.json` (Cluster)
+* `${CODEX_HOME}/skill-extractor/cache/ui-state.json` (optional; last filters/decisions)
+
+Implementation notes:
+
+* write files atomically (tmp file + rename) to avoid corruption on crash
+* shard large directories if needed (e.g., `digests/ab/<key>.json`)
+* keep small “index” files (like `candidates.index.json`) if UI needs fast listing without scanning all objects
+
+Why not JSONL for the cache?
+
+* JSONL is great for **append-only logs** (like Codex session rollouts), but caches need updates:
+  * if you “update” a record in JSONL you either rewrite the file or append a new version and build an index/compaction step
+  * that complexity usually outweighs the benefit here
+
+If you later need faster ad-hoc querying/search, add an optional DB backend behind an interface (SQLite for general querying; DuckDB if you specifically want analytics-style queries) — but don’t start with a DB unless you feel the pain.
 
 ### 2.3 Cache keys
 
@@ -738,13 +765,14 @@ Now we spend tokens, but carefully.
 
 ### 5.1 Engine choice
 
-You requested: **use `codex app-server`**.
+Recommended default: use the official TypeScript **Codex SDK** (`@openai/codex-sdk`).
 
-Important note: `codex app-server` is explicitly documented as experimental (“may change without notice”).
+If you still want `codex app-server`, keep it as an **optional** backend behind `--engine app-server` (it’s explicitly documented as experimental and may change without notice).
+
 So implement an engine abstraction that supports:
 
-* `app-server` engine (primary)
-* `sdk` engine (fallback) using the official TypeScript Codex SDK, which wraps the local codex binary and supports structured output schemas.
+* `sdk` engine (primary; stable; supports structured outputs)
+* `app-server` engine (optional; experimental; protocol adapter may need updates)
 
 ### 5.2 Model selection & reasoning defaults
 
@@ -771,7 +799,7 @@ Send:
 
 Ask Codex to output **structured JSON** (strongly recommended) so the pipeline is reliable and machine-readable.
 
-If using the Codex SDK fallback, it supports output schemas.
+The Codex SDK supports output schemas; for `app-server`, validate/repair JSON defensively.
 
 ### 5.4 Canonical candidate output schema
 
@@ -996,33 +1024,24 @@ Same for prompts.
 
 ## Stage 11 — Codex engine integration details
 
-You asked to use **codex app-server**.
+Default to the official TypeScript **Codex SDK** (`@openai/codex-sdk`) and keep `codex app-server` as an optional experimental backend.
 
-### 11.1 App-server engine (primary)
+### 11.1 SDK engine (primary; recommended)
+
+* Use `@openai/codex-sdk` to run Codex locally via your existing authentication.
+* Prefer structured output schemas so canonicalization/merging steps are machine-reliable.
+* Persist/associate runs with your local Codex sessions for traceability (where supported).
+
+### 11.2 App-server engine (optional; experimental)
 
 * Spawn `codex app-server` as a child process.
-* Communicate over STDIN/STDOUT using the protocol (you’ll need to implement JSON-RPC-like message handling).
+* Communicate over STDIN/STDOUT using the protocol (you’ll need to implement message framing + request/response correlation).
 * Pass runtime overrides:
 
   * `--model gpt-5.2` (default)
   * `-c model_reasoning_effort="medium"`
 
-Because the app-server is experimental, isolate it behind a clean interface so you can change the protocol adapter without rewriting the pipeline.
-
-### 11.2 SDK engine fallback (strongly recommended)
-
-The official TypeScript Codex SDK:
-
-* wraps the local codex binary
-* supports structured output schemas
-* persists threads in `~/.codex/sessions`
-
-This is extremely convenient for:
-
-* robust structured JSON output
-* less brittle integration than a changing app-server protocol
-
-Even if you default to app-server, keep `--engine sdk` as a safety valve.
+Because the app-server protocol is experimental, isolate it behind a clean interface and keep it **opt-in** via `--engine app-server`.
 
 ---
 
@@ -1128,7 +1147,7 @@ If you want a crisp MVP sequence:
    * list of rollout files (paths)
 2. **MVP-1:** Parse JSONL → build SessionDigest cache for each file
 3. **MVP-2:** Heuristic candidate extractor → output candidate list + evidence
-4. **MVP-3:** Codex summarization pass (via app-server or SDK fallback) → canonical candidates
+4. **MVP-3:** Codex summarization pass (via SDK; optional app-server backend) → canonical candidates
 5. **MVP-4:** Clustering (simple local similarity) + interactive selection UI
 6. **MVP-5:** Generate `SKILL.md` + install into `.codex/skills/…` (repo-scoped)
 7. **MVP-6:** Add prompt generation to `~/.codex/prompts/…`
@@ -1143,6 +1162,7 @@ If you want a crisp MVP sequence:
 * Repo-scoped skills: `.codex/skills/<skill-name>/SKILL.md`
 * User-scoped skills: `~/.codex/skills/<skill-name>/SKILL.md`
 * Custom prompts: `~/.codex/prompts/<name>.md` (top-level only)
+* Codex SDK: `@openai/codex-sdk` (recommended integration)
 * `codex app-server`: exists but is experimental
 * CLI supports `--model` and config overrides `-c key=value`
 * Sample config shows `model_reasoning_effort = "medium"`

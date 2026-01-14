@@ -10,9 +10,9 @@ Use this as the “source of truth” for implementation progress.
 
 ## MVP-0 — Repo bootstrap + packaging (run via `npx`)
 
-- [ ] Choose baseline Node version policy (e.g., Node 18+), document it in `package.json` + README.
+- [ ] Choose baseline Node version policy (Node 20+ minimum; recommend current Active LTS), document it in `package.json` + README.
 - [ ] Initialize npm package metadata (`name`, `version`, `license`, `repository`, `bin`).
-- [ ] Add TypeScript toolchain (`typescript`, `ts-node` or build step) and a NodeNext/ESM-compatible `tsconfig.json`.
+- [ ] Add TypeScript toolchain (`typescript`, `tsx` for dev, `tsup`/`tsc` for build) and a NodeNext/ESM-compatible `tsconfig.json`.
 - [ ] Create entrypoint CLI (`src/cli.ts`) and a build output target (`dist/cli.js`).
 - [ ] Wire `"bin"` to the compiled entrypoint and verify `npx`/local `npm link` execution works.
 - [ ] Add basic logging utility (levels: `info/warn/error/debug`) and a `--verbose` flag.
@@ -38,7 +38,7 @@ Use this as the “source of truth” for implementation progress.
   - [ ] `process.env.CODEX_HOME`
   - [ ] default to `~/.codex`
 - [ ] Implement year filtering (`--years 2025,2026` default).
-- [ ] Implement file discovery for `sessions/YYYY/MM/DD/rollout-*.jsonl` (glob/walk).
+- [ ] Implement file discovery for `sessions/YYYY/MM/DD/rollout-*.jsonl` (glob/walk; prefer `tinyglobby` or `fast-glob`).
 - [ ] Produce a deterministic manifest entry per rollout file:
   - [ ] absolute path
   - [ ] path relative to Codex home
@@ -55,15 +55,26 @@ Use this as the “source of truth” for implementation progress.
 
 ---
 
-## MVP-2 — Cache foundation (SQLite or JSON)
+## MVP-2 — Cache foundation (JSON files default)
 
-- [ ] Decide cache backend (SQLite recommended per plan); document rationale.
+- [ ] Decide cache backend (default: file-based JSON); document rationale.
 - [ ] Create cache directory under `${CODEX_HOME}/skill-extractor/`.
 - [ ] Implement schema versioning/migrations strategy for cache.
+- [ ] Set up runtime validation for cached objects (prefer TypeBox + Ajv so TS types + JSON Schema stay aligned).
 - [ ] Store the rollout file manifest in cache keyed by a change detector (tuple or hash).
 - [ ] Implement “new or changed rollout files” detection.
 - [ ] Ensure rerun is incremental (skip unchanged files).
 - [ ] Add a `cache:reset` or `--reset-cache` option (safe, explicit).
+- [ ] Implement a simple JSON cache layout:
+  - [ ] `cache/meta.json` (schema + generator versions)
+  - [ ] `cache/manifest.json` (rollout file manifest)
+  - [ ] `cache/digests/*.json`
+  - [ ] `cache/candidates/*.json`
+  - [ ] `cache/clusters/*.json`
+- [ ] Write cache files atomically (tmp file + rename) to avoid corruption on crash.
+- [ ] Prefer per-object JSON files over JSONL (JSONL requires index/compaction for updates).
+- [ ] Optional: add small index files for fast listing (so UI doesn’t scan every object).
+- [ ] Optional: define a `CacheBackend` interface so SQLite/DuckDB can be added later without rewriting the pipeline.
 
 **Definition of done:** Second run of `scan` is significantly faster and reports `0` new/changed when nothing changed.
 
@@ -117,8 +128,9 @@ Use this as the “source of truth” for implementation progress.
 ## MVP-5 — Engine integration (Codex) + structured canonicalization
 
 - [ ] Implement engine abstraction with two backends:
-  - [ ] `app-server` backend (primary)
-  - [ ] `sdk` backend (fallback)
+  - [ ] `sdk` backend (primary; `@openai/codex-sdk`)
+  - [ ] `app-server` backend (optional; experimental)
+- [ ] Default `--engine` to `sdk` and keep `app-server` opt-in.
 - [ ] Implement model selection flags (`--model`, `--reasoning-effort`) and propagate to engine.
 - [ ] Implement token-saving input builder:
   - [ ] include 1–5 evidence snippets
@@ -192,6 +204,7 @@ Use this as the “source of truth” for implementation progress.
   - [ ] `name` ≤ 100 chars, single-line
   - [ ] `description` ≤ 500 chars, single-line
   - [ ] deterministic formatting (stable key order)
+- [ ] Use `yaml` for parsing/printing front matter deterministically (avoid hand-rolled YAML).
 - [ ] Implement optional directories if needed:
   - [ ] `scripts/`
   - [ ] `references/`
@@ -284,4 +297,3 @@ Use this as the “source of truth” for implementation progress.
   - [ ] create cache and generate outputs
 
 **Definition of done:** You can publish, and a new user can follow README to get value quickly.
-
