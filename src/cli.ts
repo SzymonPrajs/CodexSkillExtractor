@@ -51,12 +51,14 @@ cli.option("--since <date>", "Only scan sessions on/after date (YYYY-MM-DD)");
 cli.option("--until <date>", "Only scan sessions on/before date (YYYY-MM-DD)");
 cli.option("--model <name>", "Model name", { default: "gpt-5.2" });
 cli.option("--reasoning-effort <level>", "low|medium|high", { default: "medium" });
+cli.option("--mine-model <name>", "Model for mining candidates (map/refine, default: --model)");
+cli.option("--mine-reasoning-effort <level>", "minimal|low|medium|high|xhigh", { default: "low" });
 cli.option("--dry-run", "Do not write skills/prompts");
 cli.option("--out <dir>", "Write generated artifacts to this directory");
 cli.option("--install <mode>", "repo|user|none|interactive", { default: "interactive" });
 cli.option("--max-sessions <n>", "Limit sessions processed", { default: "0" });
 cli.option("--synopsis-mode <mode>", "outcomes-only|balanced", { default: "balanced" });
-cli.option("--packet-max-tokens <n>", "Target max tokens per corpus packet", { default: "180000" });
+cli.option("--packet-max-tokens <n>", "Target max tokens per corpus packet", { default: "50000" });
 cli.option("--packet-format <format>", "md|json", { default: "md" });
 cli.option("--redact-urls", "Redact URLs in cached text", { default: false });
 cli.option("--redact-secrets", "Redact secrets in cached text", { default: true });
@@ -324,15 +326,18 @@ async function buildDigests(
   };
 }
 
-function createEngine(options: any): Engine {
+function createEngine(
+  options: any,
+  overrides: { model?: string; reasoningEffort?: string } = {}
+): Engine {
   const codexHome = resolveCodexHome(options.codexHome);
   const stateDir = resolveStateDir(options.stateDir);
   const sdkCodexHome = getExtractorPaths(stateDir).sdkCodexHome;
   ensureDir(sdkCodexHome);
   syncSdkCodexHomeAuth(codexHome, sdkCodexHome);
   const config = {
-    model: options.model,
-    reasoningEffort: options.reasoningEffort,
+    model: overrides.model || options.model,
+    reasoningEffort: overrides.reasoningEffort || options.reasoningEffort,
     sdkCodexHome
   } as const;
   return new SdkEngine(config);
@@ -566,7 +571,7 @@ async function buildPackets(
   const codexHome = resolveCodexHome(options.codexHome);
   const stateDir = resolveStateDir(options.stateDir);
   const packetsDir = path.join(getExtractorProfilePaths(stateDir, codexHome).cacheDir, "packets");
-  const maxTokens = Number(options.packetMaxTokens || 180000);
+  const maxTokens = Number(options.packetMaxTokens || 50000);
   const format = options.packetFormat === "json" ? "json" : "md";
 
   const spinner = reporter?.startSpinner(label);
@@ -623,7 +628,10 @@ async function mineCandidates(
     .filter((p) => p.contents.trim().length > 0);
 
   const progress = reporter?.startProgress(label, packetsWithContents.length);
-  const engine = createEngine(options);
+  const engine = createEngine(options, {
+    model: options.mineModel,
+    reasoningEffort: options.mineReasoningEffort
+  });
   const startedAt = Date.now();
   const totalPackets = packetsWithContents.length;
 
@@ -966,7 +974,7 @@ async function runEndToEnd(options: any) {
     reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
     reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
     reporter.info("[3/6] Pack corpus -> packets sized for context");
-    reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
+    reporter.info(`[4/6] Mine candidates -> Codex map step (${options.mineModel || options.model}, ${options.mineReasoningEffort || options.reasoningEffort})`);
     reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
     reporter.info("[6/6] Review -> interactive selection + generation");
 
