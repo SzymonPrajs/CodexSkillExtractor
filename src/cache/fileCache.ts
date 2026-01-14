@@ -1,9 +1,9 @@
 import path from "node:path";
 import fs from "node:fs";
 import { readJson, writeJsonAtomic, listJsonFiles, writeFileAtomic } from "../shared/fs.js";
-import type { Manifest, CacheMeta, CandidatesIndex, ClustersIndex, SynopsesIndex, PacketsIndex, MiningIndex, PacketMiningResult, CandidateRefinement } from "./types.js";
-import type { SessionDigest, SessionSynopsis, CorpusPacket, Candidate, HeuristicCandidate, Cluster } from "../shared/schema.js";
-import { SessionDigestSchema, SessionSynopsisSchema, CorpusPacketSchema, CandidateSchema, HeuristicCandidateSchema, ClusterSchema } from "../shared/schema.js";
+import type { Manifest, CacheMeta, ClustersIndex, SynopsesIndex, PacketsIndex, MiningIndex, PacketMiningResult, CandidateRefinement } from "./types.js";
+import type { SessionDigest, SessionSynopsis, CorpusPacket, Candidate, Cluster } from "../shared/schema.js";
+import { SessionDigestSchema, SessionSynopsisSchema, CorpusPacketSchema, CandidateSchema, ClusterSchema } from "../shared/schema.js";
 import { validateOrThrow } from "../shared/validate.js";
 import type { CacheBackend } from "./backend.js";
 
@@ -29,7 +29,6 @@ export class FileCache implements CacheBackend {
   private readonly miningDir: string;
   private readonly miningPacketsDir: string;
   private readonly miningRefinementsDir: string;
-  private readonly heuristicCandidatesDir: string;
   private readonly candidatesDir: string;
   private readonly clustersDir: string;
   private readonly uiStatePath: string;
@@ -46,7 +45,6 @@ export class FileCache implements CacheBackend {
     this.miningDir = path.join(root, "mining");
     this.miningPacketsDir = path.join(this.miningDir, "packets");
     this.miningRefinementsDir = path.join(this.miningDir, "refinements");
-    this.heuristicCandidatesDir = path.join(root, "heuristic-candidates");
     this.candidatesDir = path.join(root, "candidates");
     this.clustersDir = path.join(root, "clusters");
     this.uiStatePath = path.join(root, "ui-state.json");
@@ -62,7 +60,6 @@ export class FileCache implements CacheBackend {
     fs.mkdirSync(this.miningDir, { recursive: true });
     fs.mkdirSync(this.miningPacketsDir, { recursive: true });
     fs.mkdirSync(this.miningRefinementsDir, { recursive: true });
-    fs.mkdirSync(this.heuristicCandidatesDir, { recursive: true });
     fs.mkdirSync(this.candidatesDir, { recursive: true });
     fs.mkdirSync(this.clustersDir, { recursive: true });
     if (!fs.existsSync(this.metaPath)) {
@@ -101,10 +98,6 @@ export class FileCache implements CacheBackend {
 
   candidateRefinementPath(candidateId: string): string {
     return path.join(this.miningRefinementsDir, `${candidateId}.json`);
-  }
-
-  heuristicCandidatePath(id: string): string {
-    return path.join(this.heuristicCandidatesDir, `${id}.json`);
   }
 
   candidatePath(id: string): string {
@@ -256,52 +249,6 @@ export class FileCache implements CacheBackend {
     return readJson<CandidateRefinement>(this.candidateRefinementPath(candidateId));
   }
 
-  writeHeuristicCandidate(candidate: HeuristicCandidate): void {
-    validateOrThrow(HeuristicCandidateSchema, candidate, "HeuristicCandidate");
-    writeJsonAtomic(this.heuristicCandidatePath(candidate.candidateId), candidate);
-  }
-
-  readHeuristicCandidate(id: string): HeuristicCandidate | null {
-    const data = readJson<HeuristicCandidate>(this.heuristicCandidatePath(id));
-    if (!data) return null;
-    validateOrThrow(HeuristicCandidateSchema, data, "HeuristicCandidate");
-    return data;
-  }
-
-  listHeuristicCandidates(): HeuristicCandidate[] {
-    const index = this.readHeuristicCandidatesIndex();
-    if (index?.candidateIds?.length) {
-      const candidates: HeuristicCandidate[] = [];
-      for (const id of index.candidateIds) {
-        const cand = this.readHeuristicCandidate(id);
-        if (cand) candidates.push(cand);
-      }
-      return candidates;
-    }
-
-    return listJsonFiles(this.heuristicCandidatesDir)
-      .filter((file) => path.basename(file) !== "index.json")
-      .map((file) => {
-        const data = readJson<HeuristicCandidate>(file);
-        if (!data) return null;
-        try {
-          validateOrThrow(HeuristicCandidateSchema, data, "HeuristicCandidate");
-          return data;
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean) as HeuristicCandidate[];
-  }
-
-  writeHeuristicCandidatesIndex(index: CandidatesIndex): void {
-    writeJsonAtomic(path.join(this.heuristicCandidatesDir, "index.json"), index);
-  }
-
-  readHeuristicCandidatesIndex(): CandidatesIndex | null {
-    return readJson<CandidatesIndex>(path.join(this.heuristicCandidatesDir, "index.json"));
-  }
-
   writeCandidate(candidate: Candidate): void {
     validateOrThrow(CandidateSchema, candidate, "Candidate");
     writeJsonAtomic(this.candidatePath(candidate.candidateId), candidate);
@@ -325,16 +272,6 @@ export class FileCache implements CacheBackend {
       return candidates;
     }
 
-    const index = this.readCandidatesIndex();
-    if (index?.candidateIds?.length) {
-      const candidates: Candidate[] = [];
-      for (const id of index.candidateIds) {
-        const cand = this.readCandidate(id);
-        if (cand) candidates.push(cand);
-      }
-      return candidates;
-    }
-
     return listJsonFiles(this.candidatesDir)
       .filter((file) => path.basename(file) !== "index.json")
       .map((file) => {
@@ -348,14 +285,6 @@ export class FileCache implements CacheBackend {
         }
       })
       .filter(Boolean) as Candidate[];
-  }
-
-  writeCandidatesIndex(index: CandidatesIndex): void {
-    writeJsonAtomic(path.join(this.candidatesDir, "index.json"), index);
-  }
-
-  readCandidatesIndex(): CandidatesIndex | null {
-    return readJson<CandidatesIndex>(path.join(this.candidatesDir, "index.json"));
   }
 
   writeCluster(cluster: Cluster): void {

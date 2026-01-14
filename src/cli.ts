@@ -1,7 +1,7 @@
 import { cac } from "cac";
 import path from "node:path";
 import fs from "node:fs";
-import { execa } from "execa";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import { createLogger } from "./shared/logger.js";
 import { getCodexPaths, getExtractorPaths, getExtractorProfilePaths, resolveCodexHome, resolveStateDir, ensureDir } from "./shared/paths.js";
@@ -13,14 +13,9 @@ import { parseRolloutFile } from "./parse/parseSession.js";
 import { fileContainsPattern } from "./parse/ignore.js";
 import { buildSynopsisFromDigest } from "./parse/synopsis.js";
 import { packetizeSynopsesWithContents } from "./parse/packets.js";
-import { extractCandidates } from "./cluster/extractCandidates.js";
 import { sha1 } from "./shared/hash.js";
-import { canonicalizeCandidates } from "./cluster/canonicalize.js";
-import { clusterCandidates } from "./cluster/cluster.js";
 import { mergeClusters } from "./cluster/merge.js";
-import { refineClusters } from "./cluster/refineClusters.js";
 import { SdkEngine } from "./engine/sdkEngine.js";
-import { AppServerEngine } from "./engine/appServerEngine.js";
 import type { Engine } from "./engine/types.js";
 import type { EngineUsage } from "./engine/types.js";
 import { mineCandidatesFromPackets, consolidateCandidatesToClusters, summarizeMiningCorpus, CandidateDraftSchema } from "./engine/mining.js";
@@ -30,9 +25,9 @@ import { createReporter } from "./ui/reporter.js";
 import type { Reporter } from "./ui/reporter.js";
 import { generatePrompt, generateSkill } from "./engine/generateArtifacts.js";
 import { evaluateSkill } from "./engine/evaluate.js";
-import { summarizeCandidates, summarizeClusters, writeReport } from "./commands/describe.js";
+import { writeReport } from "./commands/describe.js";
 import { computeDigestMetrics } from "./shared/metrics.js";
-import type { Candidate, HeuristicCandidate, SessionDigest, SessionSynopsis, CorpusPacket, Cluster } from "./shared/schema.js";
+import type { Candidate, SessionDigest, SessionSynopsis, CorpusPacket, Cluster } from "./shared/schema.js";
 import type { Manifest } from "./cache/types.js";
 import type { ScanResult, ScanStats } from "./scan/scan.js";
 
@@ -56,26 +51,21 @@ cli.option("--since <date>", "Only scan sessions on/after date (YYYY-MM-DD)");
 cli.option("--until <date>", "Only scan sessions on/before date (YYYY-MM-DD)");
 cli.option("--model <name>", "Model name", { default: "gpt-5.2" });
 cli.option("--reasoning-effort <level>", "low|medium|high", { default: "medium" });
-cli.option("--engine <engine>", "sdk|app-server", { default: "sdk" });
 cli.option("--dry-run", "Do not write skills/prompts");
 cli.option("--out <dir>", "Write generated artifacts to this directory");
 cli.option("--install <mode>", "repo|user|none|interactive", { default: "interactive" });
 cli.option("--max-sessions <n>", "Limit sessions processed", { default: "0" });
-cli.option("--max-tokens <n>", "Budget LLM tokens across canonicalization", { default: "0" });
-cli.option("--mine-mode <mode>", "codex|hybrid", { default: "codex" });
 cli.option("--synopsis-mode <mode>", "outcomes-only|balanced", { default: "balanced" });
 cli.option("--packet-max-tokens <n>", "Target max tokens per corpus packet", { default: "180000" });
 cli.option("--packet-format <format>", "md|json", { default: "md" });
 cli.option("--redact-urls", "Redact URLs in cached text", { default: false });
 cli.option("--redact-secrets", "Redact secrets in cached text", { default: true });
-cli.option("--refine-clusters", "Use Codex to refine cluster canonical summaries", { default: false });
 cli.option("--include-asset-dirs", "Create scripts/references/assets folders in skills", { default: false });
 cli.option("--conflict <strategy>", "Conflict strategy: skip|rename|overwrite|merge", { default: "skip" });
 cli.option("--evaluate", "Run a best-effort evaluation of generated skills", { default: false });
 cli.option("--ignore-path <substr>", "Skip sessions whose path contains this substring", { default: "" });
 cli.option("--ignore-content <regex>", "Skip sessions whose content matches regex", { default: "" });
 cli.option("--ignore-workdir <substr>", "Skip sessions whose working directory contains this substring", { default: "" });
-cli.option("--use-embeddings", "Use a lightweight embedding signature for clustering", { default: false });
 cli.option("--verbose", "Verbose logging", { default: false });
 cli.option("--json", "Emit JSON logs", { default: false });
 cli.option("--plain", "Disable fancy output", { default: false });
@@ -119,25 +109,6 @@ type DigestBuildResult = {
   skippedWorkdir: number;
 };
 
-type CandidateBuildResult = DigestBuildResult & {
-  candidates: HeuristicCandidate[];
-  candidatesUpToDate: boolean;
-};
-
-type ClusterBuildResult = CandidateBuildResult & {
-  clusters: Cluster[];
-  clustersUpToDate: boolean;
-  canonicalStats?: {
-    total: number;
-    processed: number;
-    calls: number;
-    skippedBudget: number;
-    failed: number;
-    estimatedTokensUsed: number;
-    budget: number | null;
-  };
-};
-
 function getCache(codexHome: string, stateDir: string): FileCache {
   const paths = getExtractorProfilePaths(stateDir, codexHome);
   const cache = new FileCache(paths.cacheDir);
@@ -161,11 +132,10 @@ async function runSelfCheck(codexHome: string, stateDir: string, reporter?: Repo
   if (!fs.existsSync(paths.sessionsDir)) {
     throw new Error(`Sessions directory not found: ${paths.sessionsDir}`);
   }
-  try {
-    await execa("which", ["codex"]);
-  } catch {
-    if (reporter) reporter.warn("codex binary not found in PATH. Engine calls may fail.");
-    else console.warn("codex binary not found in PATH. Engine calls may fail.");
+  const which = spawnSync("which", ["codex"], { stdio: "ignore" });
+  if (which.status !== 0) {
+    if (reporter) reporter.warn("codex binary not found in PATH. (This is OK; the extractor uses the Codex SDK.)");
+    else console.warn("codex binary not found in PATH. (This is OK; the extractor uses the Codex SDK.)");
   }
   ensureDir(state.cacheDir);
   ensureDir(state.reportsDir);
@@ -327,48 +297,6 @@ async function buildDigests(
   };
 }
 
-async function buildCandidates(
-  options: any,
-  reporter?: Reporter,
-  digestResult?: DigestBuildResult,
-  candidateLabel = "Extracting candidates"
-): Promise<CandidateBuildResult> {
-  const logger = createLogger({ verbose: options.verbose, json: options.json });
-  const digest = digestResult ?? await buildDigests(options, reporter);
-  const { cache } = digest;
-  const digestKeys = getActiveDigestKeys(digest.manifest);
-  const digests = loadActiveDigests(cache, digest.manifest);
-  const digestKeysHash = sha1([...digestKeys].sort().join("|"));
-  const index = cache.readHeuristicCandidatesIndex();
-  if (index && index.digestKeysHash === digestKeysHash) {
-    if (options.verbose || options.json) logger.info("Candidates are up to date.");
-    return {
-      ...digest,
-      candidates: cache.listHeuristicCandidates(),
-      candidatesUpToDate: true
-    };
-  }
-
-  const spinner = reporter?.startSpinner(candidateLabel);
-  const candidates = extractCandidates(digests);
-  for (const candidate of candidates) {
-    cache.writeHeuristicCandidate(candidate);
-  }
-  cache.writeHeuristicCandidatesIndex({
-    schemaVersion: 1,
-    createdAt: index?.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    digestKeysHash,
-    candidateIds: candidates.map((c) => c.candidateId)
-  });
-  spinner?.succeed(`Extracted ${candidates.length} candidates.`);
-  return {
-    ...digest,
-    candidates,
-    candidatesUpToDate: false
-  };
-}
-
 function createEngine(options: any): Engine {
   const stateDir = resolveStateDir(options.stateDir);
   const sdkCodexHome = getExtractorPaths(stateDir).sdkCodexHome;
@@ -378,7 +306,6 @@ function createEngine(options: any): Engine {
     reasoningEffort: options.reasoningEffort,
     sdkCodexHome
   } as const;
-  if (options.engine === "app-server") return new AppServerEngine(config);
   return new SdkEngine(config);
 }
 
@@ -406,72 +333,9 @@ function formatUserFacingError(err: unknown): string {
     return [
       "Codex request failed (401 Unauthorized).",
       "Make sure you are authenticated (e.g. set OPENAI_API_KEY) and that your account has access to the selected model.",
-      "Tip: you can run the legacy pipeline without model calls via --mine-mode hybrid."
     ].join(" ");
   }
   return raw;
-}
-
-async function buildClusters(
-  options: any,
-  reporter?: Reporter,
-  candidateResult?: CandidateBuildResult,
-  canonicalLabel = "Canonicalizing",
-  clusterLabel = "Clustering"
-): Promise<ClusterBuildResult> {
-  const logger = createLogger({ verbose: options.verbose, json: options.json });
-  const result = candidateResult ?? await buildCandidates(options, reporter);
-  const cache = result.cache;
-  const candidates = result.candidates;
-  const candidateIdsHash = sha1(candidates.map((c) => c.candidateId).sort().join("|"));
-  const index = cache.readClustersIndex();
-  if (index && index.candidateIdsHash === candidateIdsHash) {
-    if (options.verbose || options.json) logger.info("Clusters are up to date.");
-    return {
-      ...result,
-      clusters: cache.listClusters(),
-      clustersUpToDate: true
-    };
-  }
-
-  const digestsBySession = new Map(loadActiveDigests(cache, result.manifest).map((d) => [d.sessionId, d]));
-  const engine = createEngine(options);
-  const progress = reporter?.startProgress(canonicalLabel, candidates.length);
-  const { map: canonicalMap, stats: canonicalStats } = await canonicalizeCandidates(engine, candidates, digestsBySession, {
-    maxTokens: Number(options.maxTokens || 0),
-    onProgress: (p) => {
-      const tokenLabel = p.budgetRemaining != null
-        ? `tokens ${formatCompact(p.estimatedTokensUsed)} / ${formatCompact(p.estimatedTokensUsed + p.budgetRemaining)}`
-        : `tokens ${formatCompact(p.estimatedTokensUsed)} (est.)`;
-      const detail = p.lastTitle ? truncateLabel(p.lastTitle, 60) : undefined;
-      progress?.update(p.processed, { detail, extra: `${tokenLabel} · calls ${p.calls}` });
-    }
-  });
-  progress?.stop(
-    `Canonicalized ${canonicalStats.processed} candidates (calls ${canonicalStats.calls}, est tokens ${formatCompact(canonicalStats.estimatedTokensUsed)}).`
-  );
-  const clusterSpinner = reporter?.startSpinner(clusterLabel);
-  let clusters = clusterCandidates(candidates, canonicalMap, { useEmbeddings: Boolean(options.useEmbeddings) });
-  if (options.refineClusters) {
-    clusters = await refineClusters(engine, clusters, candidates);
-  }
-  for (const cluster of clusters) {
-    cache.writeCluster(cluster);
-  }
-  cache.writeClustersIndex({
-    schemaVersion: 1,
-    createdAt: index?.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    candidateIdsHash,
-    clusterIds: clusters.map((c) => c.clusterId)
-  });
-  clusterSpinner?.succeed(`Built ${clusters.length} clusters.`);
-  return {
-    ...result,
-    clusters,
-    clustersUpToDate: false,
-    canonicalStats
-  };
 }
 
 type SynopsisBuildResult = DigestBuildResult & {
@@ -870,7 +734,7 @@ async function runEndToEnd(options: any) {
     reporter.header({
       model: options.model,
       reasoningEffort: options.reasoningEffort,
-      engine: options.engine,
+      engine: "sdk",
       codexHome,
       stateDir,
       cacheDir: state.cacheDir,
@@ -879,24 +743,14 @@ async function runEndToEnd(options: any) {
       until: scanResult.stats.maxDate || options.until
     });
     reporter.section("Pipeline");
-    const mineMode = options.mineMode === "hybrid" ? "hybrid" : "codex";
-    if (mineMode === "codex") {
-      reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
-      reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
-      reporter.info("[3/6] Pack corpus -> packets sized for context");
-      reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
-      reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
-      reporter.info("[6/6] Review -> interactive selection + generation");
-    } else {
-      reporter.info("[1/5] Parse sessions -> digests (prompts, tool calls, token stats)");
-      reporter.info("[2/5] Extract candidates -> heuristics (legacy)");
-      reporter.info("[3/5] Canonicalize -> summarize + classify with Codex");
-      reporter.info("[4/5] Cluster -> dedupe similar candidates");
-      reporter.info("[5/5] Review -> interactive selection + generation");
-    }
+    reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
+    reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
+    reporter.info("[3/6] Pack corpus -> packets sized for context");
+    reporter.info("[4/6] Mine candidates -> Codex map step (per packet)");
+    reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
+    reporter.info("[6/6] Review -> interactive selection + generation");
 
-    const digestLabel = mineMode === "codex" ? "[1/6] Parsing sessions" : "[1/5] Parsing sessions";
-    const digestResult = await buildDigests(options, reporter, digestLabel, scanResult);
+    const digestResult = await buildDigests(options, reporter, "[1/6] Parsing sessions", scanResult);
     const digests = loadActiveDigests(digestResult.cache, digestResult.manifest);
     const digestMetrics = computeDigestMetrics(digests);
     reporter.section("Session details");
@@ -937,69 +791,46 @@ async function runEndToEnd(options: any) {
 
     let clusters: Cluster[] = [];
 
-    if (mineMode === "codex") {
-      const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
-      reporter.section("Corpus overview");
-      const corpus = summarizeMiningCorpus(synResult.synopses);
-      reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
-      reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
-      const redactionKeys = Object.keys(corpus.redactions);
-      if (redactionKeys.length) {
-        reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
-      } else {
-        reporter.info("Filters applied: none");
-      }
-
-      const packetResult = await buildPackets(options, reporter, synResult, "[3/6] Packing corpus");
-      const avg = packetResult.packets.length
-        ? Math.round(packetResult.packets.reduce((sum, p) => sum + p.estimatedTokens, 0) / packetResult.packets.length)
-        : 0;
-      reporter.info(`Packets: ${packetResult.packets.length} (target max ${formatCompact(Number(options.packetMaxTokens || 0))} tokens)`);
-      if (avg) reporter.info(`Avg packet size (est): ${formatCompact(avg)} tokens`);
-      reporter.info(`Inspect packets: ${path.join(state.cacheDir, "packets")}`);
-
-      const miningResult = await mineCandidates(options, reporter, packetResult, "[4/6] Mining candidates");
-      const miningTotals = usageTokenTotals(miningResult.miningUsage);
-      reporter.info(
-        `Mined candidates: ${miningResult.candidates.length} (calls ${miningResult.miningCalls}, ` +
-        `tokens in ${formatCompact(miningTotals.input + miningTotals.cached)} ` +
-        `out ${formatCompact(miningTotals.output)} total ${formatCompact(miningTotals.total)})`
-      );
-
-      const clusterResult = await buildCodexClusters(options, reporter, miningResult, "[5/6] Consolidating clusters");
-      const reduceTotals = usageTokenTotals(clusterResult.reduceUsage);
-      if (clusterResult.reduceCalls) {
-        reporter.info(
-          `Consolidation: calls ${clusterResult.reduceCalls}, ` +
-          `tokens in ${formatCompact(reduceTotals.input + reduceTotals.cached)} ` +
-          `out ${formatCompact(reduceTotals.output)} total ${formatCompact(reduceTotals.total)}`
-        );
-      }
-      clusters = clusterResult.clusters;
-      reporter.info(`Clusters ready: ${clusters.length}`);
-      reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
+    const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
+    reporter.section("Corpus overview");
+    const corpus = summarizeMiningCorpus(synResult.synopses);
+    reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
+    reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
+    const redactionKeys = Object.keys(corpus.redactions);
+    if (redactionKeys.length) {
+      reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
     } else {
-      const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
-      if (candidateResult.candidatesUpToDate) {
-        reporter.info("Candidates are up to date.");
-      }
-      reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
-      reporter.info("Heuristics: repeated prompts, tool-heavy flows, user-taught steps, long sessions, success signals");
-
-      const clusterResult = await buildClusters(
-        options,
-        reporter,
-        candidateResult,
-        "[3/5] Canonicalizing",
-        "[4/5] Clustering"
-      );
-      if (clusterResult.clustersUpToDate) {
-        reporter.info("Clusters are up to date.");
-      }
-      clusters = clusterResult.clusters;
-      reporter.info(`Clusters ready: ${clusters.length}`);
-      reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
+      reporter.info("Filters applied: none");
     }
+
+    const packetResult = await buildPackets(options, reporter, synResult, "[3/6] Packing corpus");
+    const avg = packetResult.packets.length
+      ? Math.round(packetResult.packets.reduce((sum, p) => sum + p.estimatedTokens, 0) / packetResult.packets.length)
+      : 0;
+    reporter.info(`Packets: ${packetResult.packets.length} (target max ${formatCompact(Number(options.packetMaxTokens || 0))} tokens)`);
+    if (avg) reporter.info(`Avg packet size (est): ${formatCompact(avg)} tokens`);
+    reporter.info(`Inspect packets: ${path.join(state.cacheDir, "packets")}`);
+
+    const miningResult = await mineCandidates(options, reporter, packetResult, "[4/6] Mining candidates");
+    const miningTotals = usageTokenTotals(miningResult.miningUsage);
+    reporter.info(
+      `Mined candidates: ${miningResult.candidates.length} (calls ${miningResult.miningCalls}, ` +
+      `tokens in ${formatCompact(miningTotals.input + miningTotals.cached)} ` +
+      `out ${formatCompact(miningTotals.output)} total ${formatCompact(miningTotals.total)})`
+    );
+
+    const clusterResult = await buildCodexClusters(options, reporter, miningResult, "[5/6] Consolidating clusters");
+    const reduceTotals = usageTokenTotals(clusterResult.reduceUsage);
+    if (clusterResult.reduceCalls) {
+      reporter.info(
+        `Consolidation: calls ${clusterResult.reduceCalls}, ` +
+        `tokens in ${formatCompact(reduceTotals.input + reduceTotals.cached)} ` +
+        `out ${formatCompact(reduceTotals.output)} total ${formatCompact(reduceTotals.total)}`
+      );
+    }
+    clusters = clusterResult.clusters;
+    reporter.info(`Clusters ready: ${clusters.length}`);
+    reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
     const suggestedTitles = [...clusters]
       .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
       .slice(0, 3)
@@ -1163,34 +994,6 @@ cli.command("doctor", "Run self-checks").action(async (options) => {
 cli.command("scan", "Scan sessions and update manifest")
   .option("--list", "List new/changed files")
   .action(runScan);
-
-cli.command("candidates", "Extract candidates from cached digests")
-  .option("--out <path>", "Write JSON report to this path")
-  .action(async (options) => {
-    const reporter = createReporterFromOptions(options);
-    const result = await buildCandidates(options, reporter);
-    reporter.section("Candidates");
-    reporter.info(`Candidates: ${result.candidates.length}`);
-    summarizeCandidates(result.candidates, 10).forEach((line) => reporter.info(line));
-    if (options.out) {
-      writeReport(options.out, result.candidates);
-      reporter.info(`Wrote report to ${options.out}`);
-    }
-  });
-
-cli.command("clusters", "Build clusters from canonicalized candidates")
-  .option("--out <path>", "Write JSON report to this path")
-  .action(async (options) => {
-    const reporter = createReporterFromOptions(options);
-    const result = await buildClusters(options, reporter);
-    reporter.section("Clusters");
-    reporter.info(`Clusters: ${result.clusters.length}`);
-    summarizeClusters(result.clusters, 10).forEach((line) => reporter.info(line));
-    if (options.out) {
-      writeReport(options.out, result.clusters);
-      reporter.info(`Wrote report to ${options.out}`);
-    }
-  });
 
 cli.command("", "Run full pipeline (default)")
   .action(runEndToEnd);

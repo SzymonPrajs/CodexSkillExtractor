@@ -21,21 +21,6 @@ export type CacheMeta = {
   generatorVersion: string;
 };
 
-export type CacheIndex = {
-  schemaVersion: 1;
-  createdAt: string;
-  updatedAt: string;
-  digestKeys: string[];
-};
-
-export type CandidatesIndex = {
-  schemaVersion: 1;
-  createdAt: string;
-  updatedAt: string;
-  digestKeysHash: string;
-  candidateIds: string[];
-};
-
 export type ClustersIndex = {
   schemaVersion: 1;
   createdAt: string;

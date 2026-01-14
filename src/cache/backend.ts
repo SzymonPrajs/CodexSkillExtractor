@@ -1,5 +1,5 @@
-import type { Manifest, CandidatesIndex, ClustersIndex, SynopsesIndex, PacketsIndex, MiningIndex, PacketMiningResult, CandidateRefinement } from "./types.js";
-import type { SessionDigest, SessionSynopsis, CorpusPacket, Candidate, HeuristicCandidate, Cluster } from "../shared/schema.js";
+import type { Manifest, ClustersIndex, SynopsesIndex, PacketsIndex, MiningIndex, PacketMiningResult, CandidateRefinement } from "./types.js";
+import type { SessionDigest, SessionSynopsis, CorpusPacket, Candidate, Cluster } from "../shared/schema.js";
 
 export interface CacheBackend {
   init(generatorVersion: string): void;
@@ -34,17 +34,9 @@ export interface CacheBackend {
   writeCandidateRefinement(refinement: CandidateRefinement): void;
   readCandidateRefinement(candidateId: string): CandidateRefinement | null;
 
-  writeHeuristicCandidate(candidate: HeuristicCandidate): void;
-  readHeuristicCandidate(id: string): HeuristicCandidate | null;
-  listHeuristicCandidates(): HeuristicCandidate[];
-  writeHeuristicCandidatesIndex(index: CandidatesIndex): void;
-  readHeuristicCandidatesIndex(): CandidatesIndex | null;
-
   writeCandidate(candidate: Candidate): void;
   readCandidate(id: string): Candidate | null;
   listCandidates(): Candidate[];
-  writeCandidatesIndex(index: CandidatesIndex): void;
-  readCandidatesIndex(): CandidatesIndex | null;
 
   writeCluster(cluster: Cluster): void;
   readCluster(id: string): Cluster | null;

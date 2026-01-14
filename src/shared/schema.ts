@@ -102,28 +102,6 @@ export const EvidenceSchema = Type.Object({
   position: Type.Integer({ minimum: 0 })
 }, { additionalProperties: false });
 
-export const HeuristicCandidateSchema = Type.Object({
-  schemaVersion: Type.Literal(1),
-  createdAt: Type.String({ format: "date-time" }),
-  candidateId: Type.String(),
-  kindHint: Type.Union([
-    Type.Literal("skill"),
-    Type.Literal("prompt"),
-    Type.Literal("unknown")
-  ]),
-  titleHint: Type.String(),
-  evidence: Type.Array(EvidenceSchema, { minItems: 1 }),
-  signals: Type.Object({
-    repeatedLanguageScore: Type.Number({ minimum: 0 }),
-    longBackAndForthScore: Type.Number({ minimum: 0 }),
-    toolHeavyScore: Type.Number({ minimum: 0 }),
-    userTaughtItScore: Type.Number({ minimum: 0 }),
-    successSignalScore: Type.Number({ minimum: 0 })
-  }, { additionalProperties: false })
-}, { additionalProperties: false });
-
-export type HeuristicCandidate = Static<typeof HeuristicCandidateSchema>;
-
 export const SupportingSessionSchema = Type.Object({
   sessionId: Type.String(),
   rolloutPath: Type.String(),
@@ -187,20 +165,3 @@ export const ClusterSchema = Type.Object({
 }, { additionalProperties: false });
 
 export type Cluster = Static<typeof ClusterSchema>;
-
-export const CanonicalResultSchema = Type.Object({
-  classification: Type.Union([
-    Type.Literal("skill"),
-    Type.Literal("prompt"),
-    Type.Literal("skip")
-  ]),
-  title: Type.String(),
-  description: Type.String(),
-  intent: Type.String(),
-  triggerHints: Type.Optional(Type.Array(Type.String())),
-  inputs: Type.Optional(Type.Array(Type.String())),
-  outputs: Type.Optional(Type.Array(Type.String())),
-  limitations: Type.Optional(Type.Array(Type.String()))
-}, { additionalProperties: false });
-
-export type CanonicalResult = Static<typeof CanonicalResultSchema>;
