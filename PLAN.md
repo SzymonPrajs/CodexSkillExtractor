@@ -18,7 +18,7 @@
 
    * **Codex skills**: saved as `SKILL.md` bundles under `.codex/skills/<skill-name>/` (repo-scoped) or `~/.codex/skills/<skill-name>/` (user-scoped).
    * **Codex custom prompts**: saved as Markdown files under `~/.codex/prompts/` (user-only, invoked explicitly as slash commands).
-6. Uses **Codex locally** (default: official **Codex SDK**; optional experimental `codex app-server` backend) to do the heavy summarization + skill drafting, using your existing Codex authentication and your chosen model (default `gpt-5.2` with **medium** reasoning effort).
+6. Uses **Codex locally** via the official TypeScript **Codex SDK** to do the heavy summarization + skill drafting, using your existing Codex authentication and your chosen model (default `gpt-5.2` with **medium** reasoning effort).
 7. Implements **incremental caching** so reruns only process new/changed session logs.
 
 ---
@@ -148,7 +148,7 @@ CodexSkillExtractor will implement a model selector, defaulting to:
 
 4. **LLM Miner & Canonicalizer (Codex-first)**
 
-   * uses **Codex** (SDK preferred; optional app-server backend) to:
+   * uses **Codex SDK** to:
 
      * mine candidates directly from corpus packets (map step)
      * consolidate/dedupe candidates across packets (reduce step)
@@ -157,8 +157,7 @@ CodexSkillExtractor will implement a model selector, defaulting to:
 
 5. **Consolidation & Clustering**
 
-   * primarily Codex-driven dedupe/merge of mined candidates
-   * optional local similarity pre-grouping to reduce LLM load (feature-flagged)
+   * Codex-driven dedupe/merge of mined candidates
 
 6. **Interactive TUI**
 
@@ -474,8 +473,8 @@ src/
   cli.ts
   scan/         # file discovery + manifest build
   parse/        # JSONL streaming + SessionDigest extraction + redaction
-  cluster/      # heuristics + similarity + cluster materialization
-  engine/       # app-server + SDK backends; structured output adapters
+  cluster/      # cluster utilities (e.g., merge)
+  engine/       # Codex SDK backend; structured output adapters + prompting
   ui/           # interactive terminal UI flows (cluster review + edits)
   cache/        # file-based cache (JSON) + migrations + schema validation helpers
   shared/       # paths, logging, types, small utilities
@@ -520,16 +519,14 @@ This should remain the **primary** path for typical usage, while other subcomman
 * `--since YYYY-MM-DD` / `--until YYYY-MM-DD`: finer filters (optional feature)
 * `--model <name>`: model selector (default `gpt-5.2`)
 * `--reasoning-effort low|medium|high`: default `medium`
-* `--engine sdk|app-server`: default `sdk` (recommended); keep `app-server` as an experimental backend
 * `--dry-run`: generate a report, don’t write skills
 * `--out <dir>`: write generated skill artifacts somewhere else first
 * `--install repo|user|none`: default interactive
 * `--max-sessions <n>`: limit scan (useful for first run)
-* `--max-tokens <n>`: budgeting guardrail for LLM calls (soft cap)
 * `--redact-secrets`: enable aggressive redaction before LLM calls
 * `--synopsis-mode outcomes-only|balanced`: default `balanced` (keep minimal tool metadata vs outcomes-only)
 * `--packet-max-tokens <n>`: target max tokens per corpus packet (e.g., 100k–200k)
-* `--mine-mode codex|hybrid`: default `codex` (hybrid keeps optional local pre-grouping)
+* `--packet-format md|json`: corpus packet format (default `md`)
 
 ### Interactive flow (recommended)
 
@@ -609,9 +606,9 @@ Suggested now: “Repo bootstrapping checklist”, “API test harness setup”,
 
 **Progress behavior**
 
-* Use `ora` for spinners and `cli-progress` (or `log-update`) for bars.
-* For heavy loops (parsing sessions, canonicalization), show **counts + rate + ETA**.
-* Canonicalization stage should show **token budget used/remaining** and **LLM calls**.
+* Use `ora` for spinners and in-place progress (update the spinner text).
+* For heavy loops (parsing sessions, mining packets), show **counts + rate + ETA**.
+* Mining + consolidation stages should show **LLM calls** and **tokens used**.
 * Rotate “Suggested now:” titles from the top clusters as they emerge.
 
 **Metrics to display**
@@ -630,7 +627,7 @@ Suggested now: “Repo bootstrapping checklist”, “API test harness setup”,
 **Tooling suggestion (UX stack)**
 
 * `@inquirer/prompts` for selection/edit steps (already chosen).
-* `ora` for spinners; `cli-progress` for bars; `log-update` for single‑line updates.
+* `ora` for spinners and progress.
 * `kleur`/`colorette` for colors; optional `boxen` for header.
 * Provide `--plain` or `--no-ui` to disable animations and color.
 
@@ -658,7 +655,7 @@ Suggested now: “Repo bootstrapping checklist”, “API test harness setup”,
   * Cache: file-based JSON (default; portable; zero native deps); keep a DB backend optional if needed later
   * Logging: `pino` (fast) or a small custom logger
   * YAML: `yaml` (preferred over `js-yaml`)
-  * Child processes: `execa` (better ergonomics than raw `spawn`)
+  * Child processes: Node’s built-in `child_process`
 
 ### 0.2 Package setup
 
@@ -775,8 +772,8 @@ If you later need faster ad-hoc querying/search, add an optional DB backend behi
 
   * `parsed_summary_version` (for migration)
   * extracted “thin summary” (Stage 3)
-  * discovered candidate fragments (Stage 4)
-  * embeddings/signatures for clustering (Stage 6)
+  * `SessionSynopsis` + packetization indexes (Stage 4)
+  * mining results + `Candidate`/`Cluster` objects (Stages 5–6)
 
 ### 2.4 Rerun behavior
 
@@ -995,13 +992,6 @@ Now we spend tokens, but in **large, efficient batches** (dozens to hundreds of 
 
 Recommended default: use the official TypeScript **Codex SDK** (`@openai/codex-sdk`).
 
-If you still want `codex app-server`, keep it as an **optional** backend behind `--engine app-server` (it’s explicitly documented as experimental and may change without notice).
-
-So implement an engine abstraction that supports:
-
-* `sdk` engine (primary; stable; supports structured outputs)
-* `app-server` engine (optional; experimental; protocol adapter may need updates)
-
 ### 5.2 Model selection & reasoning defaults
 
 Implement a model selector in your CLI:
@@ -1013,7 +1003,7 @@ Implement a model selector in your CLI:
 You can pass model either through:
 
 * CLI global flag `--model`
-* or via `-c model="..."` overrides (Codex supports config overrides).
+* and `--reasoning-effort low|medium|high`
 
 ### 5.3 Map step: mine candidates from each `CorpusPacket`
 
@@ -1091,26 +1081,11 @@ Without clustering you’ll generate:
 
 Codex docs explicitly warn that overlapping skill intents can prevent correct triggering; descriptions should be narrowed and tested.
 
-### 6.2 Clustering strategy (Codex-first; optional local pre-grouping)
+### 6.2 Clustering strategy (Codex-first)
 
 Default (recommended):
 
 * rely on **Stage 5.6 reduce step**: Codex merges duplicates and returns final clusters directly from the mined candidate set.
-
-Optional optimization (only if needed for scale/cost):
-
-1. **Local pre-grouping (cheap)**
-
-   * group by title/trigger token overlap and other cheap signatures
-   * goal is *not* to decide correctness, only to reduce the candidate list size per Codex call
-
-2. **Codex merge refinement**
-
-   * for each rough group, ask Codex:
-
-     * “Which are truly the same?”
-     * “What’s the best merged canonical skill?”
-     * “How should triggers be differentiated if not merged?”
 
 ### 6.3 Cluster outputs
 
@@ -1289,24 +1264,13 @@ Same for prompts.
 
 ## Stage 11 — Codex engine integration details
 
-Default to the official TypeScript **Codex SDK** (`@openai/codex-sdk`) and keep `codex app-server` as an optional experimental backend.
+Use the official TypeScript **Codex SDK** (`@openai/codex-sdk`) as the only engine for this project.
 
 ### 11.1 SDK engine (primary; recommended)
 
 * Use `@openai/codex-sdk` to run Codex locally via your existing authentication.
 * Prefer structured output schemas so canonicalization/merging steps are machine-reliable.
 * Persist/associate runs with your local Codex sessions for traceability (where supported).
-
-### 11.2 App-server engine (optional; experimental)
-
-* Spawn `codex app-server` as a child process.
-* Communicate over STDIN/STDOUT using the protocol (you’ll need to implement message framing + request/response correlation).
-* Pass runtime overrides:
-
-  * `--model gpt-5.2` (default)
-  * `-c model_reasoning_effort="medium"`
-
-Because the app-server protocol is experimental, isolate it behind a clean interface and keep it **opt-in** via `--engine app-server`.
 
 ---
 
@@ -1411,11 +1375,11 @@ If you want a crisp MVP sequence:
    * number of sessions found in 2025–2026
    * list of rollout files (paths)
 2. **MVP-1:** Parse JSONL → build SessionDigest cache for each file
-3. **MVP-2:** Heuristic candidate extractor → output candidate list + evidence
-4. **MVP-3:** Codex summarization pass (via SDK; optional app-server backend) → canonical candidates
-5. **MVP-4:** Clustering (simple local similarity) + interactive selection UI
-6. **MVP-5:** Generate `SKILL.md` + install into `.codex/skills/…` (repo-scoped)
-7. **MVP-6:** Add prompt generation to `~/.codex/prompts/…`
+3. **MVP-2:** Build SessionSynopsis (user inputs + final outcomes)
+4. **MVP-3:** Packetize synopses into corpus packets (cached on disk)
+5. **MVP-4:** Codex map step: mine candidates per packet (structured output)
+6. **MVP-5:** Codex reduce step: consolidate candidates → clusters + interactive selection UI
+7. **MVP-6:** Generate `SKILL.md` + prompts and install outputs
 8. **MVP-7:** Incremental caching so reruns only process new logs
 
 ---
@@ -1428,6 +1392,4 @@ If you want a crisp MVP sequence:
 * User-scoped skills: `~/.codex/skills/<skill-name>/SKILL.md`
 * Custom prompts: `~/.codex/prompts/<name>.md` (top-level only)
 * Codex SDK: `@openai/codex-sdk` (recommended integration)
-* `codex app-server`: exists but is experimental
-* CLI supports `--model` and config overrides `-c key=value`
-* Sample config shows `model_reasoning_effort = "medium"`
+* CLI supports `--model` and `--reasoning-effort`

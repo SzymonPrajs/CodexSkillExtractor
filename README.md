@@ -19,20 +19,17 @@ npm run dev -- --help
 ## Single-command run
 
 ```bash
-npx extract_codex_skills
-# or
 npm run extract_codex_skills
 ```
 
 
 ## Commands
 
-- `doctor` — self-check (Codex home, sessions dir, codex binary)
+- `doctor` — self-check (Codex home, sessions dir, state dir)
 - `scan` — build/refresh manifest of session logs
-- `candidates` — extract heuristic candidates from cached digests (legacy / `--mine-mode hybrid`)
-- `clusters` — canonicalize + cluster heuristic candidates (legacy / `--mine-mode hybrid`)
 - `run` — full end-to-end flow with interactive selection
 - `feedback <skill> <yes|no>` — record whether a generated skill was helpful
+- `diagnostics` — write a diagnostics bundle
 
 ## Key flags
 
@@ -42,12 +39,9 @@ npm run extract_codex_skills
 - `--years 2025,2026`: restrict scan years
 - `--since/--until`: restrict by date
 - `--model <name>` / `--reasoning-effort low|medium|high`
-- `--engine sdk|app-server`: default `sdk` (app-server is experimental)
 - `--dry-run`: do not write outputs
 - `--out <dir>`: write generated artifacts to a staging directory
 - `--max-sessions <n>`: limit rollout files processed
-- `--max-tokens <n>`: limit token budget for canonicalization
-- `--mine-mode codex|hybrid`: default `codex` (Codex-first packet mining vs legacy heuristics pipeline)
 - `--synopsis-mode outcomes-only|balanced`: controls how much metadata is included in synopses sent to Codex
 - `--packet-max-tokens <n>`: target max tokens per corpus packet
 - `--packet-format md|json`: corpus packet format (default `md`)
@@ -57,8 +51,6 @@ npm run extract_codex_skills
 - `--ignore-workdir <substr>`: skip sessions whose detected working directory matches substring
 - `--conflict skip|rename|overwrite|merge`: resolve output conflicts
 - `--include-asset-dirs`: create `scripts/`, `references/`, `assets/` in skills
-- `--refine-clusters`: run Codex to refine canonical summaries for clusters
-- `--use-embeddings`: use a lightweight embedding signature for clustering
 - `--evaluate`: run best-effort evaluation of generated skills
 
 ## Privacy & safety
@@ -77,7 +69,7 @@ This tool reads **local** Codex session logs from your machine. By default it:
 
 **What is sent to Codex**
 
-By default (`--mine-mode codex`), this tool sends **compressed synopses** (user inputs + final outcomes, with noise stripped) packed into a small number of **corpus packets**. It does **not** send full raw transcripts by default.
+By default, this tool sends **compressed synopses** (user inputs + final outcomes, with noise stripped) packed into a small number of **corpus packets**. It does **not** send full raw transcripts by default.
 
 If a mined candidate requests more context, an optional deep-dive step may send **bounded excerpts** from the local `SessionDigest` (still redacted).
 

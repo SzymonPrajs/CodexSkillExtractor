@@ -104,79 +104,52 @@ Use this as the “source of truth” for implementation progress.
 
 ---
 
-## MVP-4 — Candidate discovery (heuristics-only) → `Candidate`
+## MVP-4 — Synopsis builder (noise stripping) → `SessionSynopsis`
 
-## MVP-4 — Candidate discovery (heuristics-only) → `Candidate`
+- [x] Build `SessionSynopsis` from each `SessionDigest`:
+  - [x] keep user inputs
+  - [x] keep final assistant outcome (last message/summary)
+  - [x] include lightweight counts (turns, tool calls, images) when present
+  - [x] include token totals when present
+- [x] Strip obvious noise before packet mining:
+  - [x] environment boilerplate
+  - [x] patch hunks
+  - [x] tool outputs / logs
+  - [x] large code blocks
+- [x] Persist `SessionSynopsis` in cache and reuse on reruns (index + options hash).
 
-- [x] Implement candidate object model (`Candidate`) and persistence.
-- [x] Implement heuristics detectors (each adds evidence + signals):
-  - [x] repeated prompt template detection (prompt-likeness)
-  - [x] “user taught the agent” detection (skill-likeness)
-  - [x] tool-heavy workflow detection (skill-likeness)
-  - [x] high-effort session detection (turn count / token usage / duration)
-  - [x] success confirmation detection (“that works”, etc.)
-- [x] Implement scoring + ranking across candidates.
-- [x] Implement candidate evidence excerpt extraction:
-  - [x] short excerpts (bounded length)
-  - [x] include a `position` within the session
-- [x] Add `candidates` command:
-  - [x] prints totals + top-N candidates with “why detected” signals
-  - [x] optionally outputs JSON report to disk (`--out report.json`)
-
-**Definition of done:** On real sessions, candidates look plausible and are supported by readable evidence excerpts.
+**Definition of done:** Synopses are readable, small, stable; redactions are recorded.
 
 ---
 
-## MVP-5 — Engine integration (Codex) + structured canonicalization
+## MVP-5 — Corpus packets + Codex mining (map) → `Candidate`
 
-## MVP-5 — Engine integration (Codex) + structured canonicalization
+- [x] Packetize synopses into a small number of `CorpusPacket`s sized for context.
+- [x] Persist packet contents + metadata on disk and reuse on reruns (index + options hash).
+- [x] Use Codex SDK only (`@openai/codex-sdk`) with structured output (`json_schema`).
+- [x] Externalize prompts to files under `src/prompts/` and copy into `dist/` on build.
+- [x] Mine candidates per packet (map step) and cache per-packet results:
+  - [x] candidate classification (`skill|prompt|skip`)
+  - [x] title/description/intent/trigger hints
+  - [x] supporting sessions + evidence quotes
+- [x] Implement optional deep-dive refinement for candidates that request more context (bounded).
+- [x] Persist `Candidate` objects and a mining index including LLM usage.
 
-- [x] Implement engine abstraction with two backends:
-  - [x] `sdk` backend (primary; `@openai/codex-sdk`)
-  - [x] `app-server` backend (optional; experimental)
-- [x] Default `--engine` to `sdk` and keep `app-server` opt-in.
-- [x] Implement model selection flags (`--model`, `--reasoning-effort`) and propagate to engine.
-- [x] Implement token-saving input builder:
-  - [x] include 1–5 evidence snippets
-  - [x] include a small surrounding window from `SessionDigest`
-  - [x] include heuristic signals and counts
-- [x] Define a structured output schema for canonicalization (JSON), at least:
-  - [x] classify: `skill | prompt | skip`
-  - [x] canonical intent statement
-  - [x] draft name + description
-  - [x] trigger hints
-  - [x] inputs/outputs
-  - [x] limitations/warnings
-- [x] Validate structured outputs (schema validation) and handle failures:
-  - [x] retry strategy (bounded)
-  - [x] fall back to “skip” with diagnostics when unrecoverable
-- [x] Persist canonical results per candidate and/or per cluster pre-group.
-
-**Definition of done:** A small batch run produces canonical JSON results deterministically enough to drive clustering/UI.
+**Definition of done:** Default run mines candidates with O(packets) model calls, producing a stable cached candidate set.
 
 ---
 
-## MVP-6 — Similarity clustering + dedupe → `Cluster`
+## MVP-6 — Codex reduce step → `Cluster`
 
-## MVP-6 — Similarity clustering + dedupe → `Cluster`
-
-- [x] Implement local similarity pre-clustering:
-  - [x] title token overlap + n-gram hashes (cheap baseline)
-  - [x] optional: embeddings hook (feature-flagged)
-- [x] Implement cluster materialization:
-  - [x] `Cluster` object with canonical summary
+- [x] Consolidate candidates into clusters via a single reduce call (structured output).
+- [x] Materialize `Cluster` objects:
+  - [x] canonical summary fields
   - [x] member candidate IDs
-  - [x] aggregated evidence and stats (session count, member count)
-- [x] Implement optional Codex refinement step per rough cluster:
-  - [x] merge decisions
-  - [x] suggested merged canonical skill/prompt
-  - [x] suggested differentiation when not merged
-- [x] Persist clusters in cache.
-- [x] Add `clusters` command:
-  - [x] list clusters sorted by value/confidence
-  - [x] show evidence snippets and why-clustered summary
+  - [x] evidence excerpts + stats
+- [x] Persist clusters + clusters index in cache.
+- [x] Support merging clusters in the interactive UI.
 
-**Definition of done:** Clusters reduce obvious duplicates without merging unrelated behaviors.
+**Definition of done:** Clusters are coherent, deduped, and ready for interactive review.
 
 ---
 
@@ -324,8 +297,8 @@ Use this as the “source of truth” for implementation progress.
 - [x] Separate build from `npm run extract_codex_skills` (run dist only).
 - [x] Print a friendly message when `dist/` is missing.
 - [x] Replace raw JSON logs with a terminal UX header + scan overview + session details.
-- [x] Add stage progress indicators (parsing, candidates, canonicalization, clustering).
-- [x] Show estimated token usage during canonicalization and suggested titles.
+- [x] Add stage progress indicators (parsing, synopses, packets, mining, consolidation).
+- [x] Show estimated token usage during mining/consolidation and suggested titles.
 - [x] Add output mode toggles (`--plain`, `--no-ui`, `--json`).
 
 ---
@@ -371,7 +344,7 @@ Use this as the “source of truth” for implementation progress.
 - [x] Add new CLI flags from PLAN:
   - [x] `--synopsis-mode outcomes-only|balanced`
   - [x] `--packet-max-tokens <n>`
-  - [x] `--mine-mode codex|hybrid`
+  - [x] `--packet-format md|json`
 
 **Definition of done:** Running the default command builds synopses + packets and mines candidates with a small number of Codex calls (packetized), producing clusters for interactive review.
 
