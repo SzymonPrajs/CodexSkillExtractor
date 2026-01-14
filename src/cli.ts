@@ -452,6 +452,16 @@ function usageToMiningIndexUsage(usage: EngineUsage | null): { inputTokens: numb
   };
 }
 
+function getManifestRange(manifest: Manifest | null): { since?: string; until?: string } {
+  if (!manifest) return {};
+  const dates = Object.values(manifest.entries)
+    .map((e) => e.date)
+    .filter((d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d));
+  if (dates.length === 0) return {};
+  dates.sort();
+  return { since: dates[0], until: dates[dates.length - 1] };
+}
+
 function synopsisOptionsHash(options: any): string {
   return sha1(JSON.stringify({ mode: String(options.synopsisMode || "balanced") }));
 }
@@ -761,6 +771,164 @@ async function buildCodexClusters(
   };
 }
 
+async function reviewAndGenerateFromClusters(params: {
+  options: any;
+  reporter: Reporter;
+  clusters: Cluster[];
+  codexHome: string;
+  stateDir: string;
+  state: ReturnType<typeof getExtractorProfilePaths>;
+  cache: FileCache;
+}): Promise<void> {
+  let clusters = params.clusters;
+  const suggestedTitles = [...clusters]
+    .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
+    .slice(0, 3)
+    .map((c) => c.canonical.title);
+  params.reporter.suggested(suggestedTitles);
+
+  let decisions: ClusterDecision[] = params.options.install === "interactive"
+    ? await runInteractiveSelection(clusters)
+    : clusters.map((cluster) => ({
+        clusterId: cluster.clusterId,
+        outputType: cluster.recommendedOutput,
+        name: cluster.canonical.title,
+        description: cluster.canonical.description,
+        install: params.options.install,
+        mergeInto: undefined
+      }));
+
+  // Apply any merge requests from the interactive UI
+  if (decisions.some((d) => d.mergeInto)) {
+    const clusterMap = new Map(clusters.map((c) => [c.clusterId, c]));
+    for (const decision of decisions) {
+      if (!decision.mergeInto) continue;
+      const source = clusterMap.get(decision.clusterId);
+      const target = clusterMap.get(decision.mergeInto);
+      if (!source || !target) continue;
+      clusterMap.set(decision.mergeInto, mergeClusters(target, source));
+      clusterMap.delete(decision.clusterId);
+      decision.outputType = "skip";
+    }
+    clusters = Array.from(clusterMap.values());
+    decisions = decisions.filter((d) => d.outputType !== "skip");
+  }
+  if (decisions.length === 0) {
+    params.reporter.warn("No selections made.");
+    return;
+  }
+
+  const paths = getCodexPaths(params.codexHome);
+  const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
+  params.cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
+
+  const evaluationResults: any[] = [];
+  let generatedSkills = 0;
+  let generatedPrompts = 0;
+  let skippedOutputs = 0;
+  const outputPaths = new Set<string>();
+
+  for (const decision of decisions) {
+    if (decision.outputType === "skip") continue;
+    const cluster = clusters.find((c) => c.clusterId === decision.clusterId);
+    if (!cluster) continue;
+
+    if (params.options.dryRun) {
+      params.reporter.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
+      skippedOutputs += 1;
+      continue;
+    }
+
+    const conflict = params.options.conflict as "skip" | "rename" | "overwrite" | "merge";
+
+    if (decision.outputType === "skill") {
+      let baseDir: string | null = null;
+      if (decision.install === "repo") baseDir = repoSkillsDir;
+      if (decision.install === "user") baseDir = paths.userSkillsDir;
+      if (decision.install === "none") baseDir = params.options.out ? path.join(params.options.out, "skills") : null;
+      if (!baseDir) {
+        params.reporter.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
+        skippedOutputs += 1;
+        continue;
+      }
+      const result = generateSkill({
+        baseDir,
+        cluster,
+        name: decision.name,
+        description: decision.description,
+        conflict,
+        includeDirs: Boolean(params.options.includeAssetDirs)
+      });
+      if (result.skipped) {
+        params.reporter.warn(`Skipped skill (exists): ${decision.name}`);
+        skippedOutputs += 1;
+      } else {
+        params.reporter.info(`Generated skill at ${result.dir}`);
+        if (result.dir) outputPaths.add(result.dir);
+        generatedSkills += 1;
+      }
+    }
+
+    if (decision.outputType === "prompt") {
+      let baseDir: string | null = null;
+      if (decision.install === "user") baseDir = paths.userPromptsDir;
+      if (decision.install === "none") baseDir = params.options.out ? path.join(params.options.out, "prompts") : null;
+      if (!baseDir) {
+        params.reporter.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
+        skippedOutputs += 1;
+        continue;
+      }
+      const result = generatePrompt({
+        baseDir,
+        cluster,
+        name: decision.name,
+        description: decision.description,
+        conflict
+      });
+      if (result.skipped) {
+        params.reporter.warn(`Skipped prompt (exists): ${decision.name}`);
+        skippedOutputs += 1;
+      } else {
+        params.reporter.info(`Generated prompt at ${result.path}`);
+        if (result.path) outputPaths.add(result.path);
+        generatedPrompts += 1;
+      }
+    }
+
+    if (params.options.evaluate && decision.outputType === "skill") {
+      try {
+        const engine = createEngine(params.options);
+        const evalResult = await evaluateSkill(engine, cluster, decision.name);
+        evaluationResults.push(evalResult);
+        params.reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
+      } catch (err) {
+        params.reporter.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
+      }
+    }
+  }
+
+  if (evaluationResults.length) {
+    const evaluationStore = params.cache.readEvaluations();
+    evaluationStore.results.push(...evaluationResults);
+    evaluationStore.updatedAt = new Date().toISOString();
+    params.cache.writeEvaluations(evaluationStore);
+  }
+
+  const reportPath = path.join(params.state.reportsDir, `run-${Date.now()}.json`);
+  writeReport(reportPath, {
+    generatedAt: new Date().toISOString(),
+    decisions,
+    evaluation: evaluationResults
+  });
+  params.reporter.endSummary({
+    skills: generatedSkills,
+    prompts: generatedPrompts,
+    skipped: skippedOutputs,
+    reportPath,
+    outputPaths: Array.from(outputPaths)
+  });
+}
+
 async function runEndToEnd(options: any) {
   const reporter = createReporterFromOptions(options);
   const codexHome = resolveCodexHome(options.codexHome);
@@ -875,152 +1043,57 @@ async function runEndToEnd(options: any) {
     clusters = clusterResult.clusters;
     reporter.info(`Clusters ready: ${clusters.length}`);
     reporter.info(`[6/6] Ready for review: ${clusters.length} clusters (interactive)`);
-    const suggestedTitles = [...clusters]
-      .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
-      .slice(0, 3)
-      .map((c) => c.canonical.title);
-    reporter.suggested(suggestedTitles);
+    await reviewAndGenerateFromClusters({
+      options,
+      reporter,
+      clusters,
+      codexHome,
+      stateDir,
+      state,
+      cache: digestResult.cache
+    });
+  } catch (err) {
+    reporter.error(formatUserFacingError(err));
+    process.exitCode = 1;
+  }
+}
 
-    let decisions: ClusterDecision[] = options.install === "interactive"
-      ? await runInteractiveSelection(clusters)
-      : clusters.map((cluster) => ({
-          clusterId: cluster.clusterId,
-          outputType: cluster.recommendedOutput,
-          name: cluster.canonical.title,
-          description: cluster.canonical.description,
-          install: options.install,
-          mergeInto: undefined
-        }));
-
-    // Apply any merge requests from the interactive UI
-    if (decisions.some((d) => d.mergeInto)) {
-      const clusterMap = new Map(clusters.map((c) => [c.clusterId, c]));
-      for (const decision of decisions) {
-        if (!decision.mergeInto) continue;
-        const source = clusterMap.get(decision.clusterId);
-        const target = clusterMap.get(decision.mergeInto);
-        if (!source || !target) continue;
-        clusterMap.set(decision.mergeInto, mergeClusters(target, source));
-        clusterMap.delete(decision.clusterId);
-        decision.outputType = "skip";
-      }
-      clusters = Array.from(clusterMap.values());
-      decisions = decisions.filter((d) => d.outputType !== "skip");
-    }
-    if (decisions.length === 0) {
-      reporter.warn("No selections made.");
+async function runReview(options: any) {
+  const reporter = createReporterFromOptions(options);
+  const codexHome = resolveCodexHome(options.codexHome);
+  const stateDir = resolveStateDir(options.stateDir);
+  const state = getExtractorProfilePaths(stateDir, codexHome);
+  const cache = getCache(codexHome, stateDir);
+  try {
+    const manifest = cache.readManifest();
+    const range = getManifestRange(manifest);
+    reporter.header({
+      model: options.model,
+      reasoningEffort: options.reasoningEffort,
+      engine: "sdk",
+      codexHome,
+      stateDir,
+      cacheDir: state.cacheDir,
+      since: range.since,
+      until: range.until
+    });
+    reporter.section("Review");
+    const clusters = cache.listClusters();
+    if (clusters.length === 0) {
+      reporter.warn("No cached clusters found. Run `codex-skill-extractor run` first.");
+      process.exitCode = 1;
       return;
     }
-
-    const paths = getCodexPaths(codexHome);
-    const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
-    const cache = getCache(codexHome, stateDir);
-    cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
-
-    const evaluationResults: any[] = [];
-    let generatedSkills = 0;
-    let generatedPrompts = 0;
-    let skippedOutputs = 0;
-    const outputPaths = new Set<string>();
-
-    for (const decision of decisions) {
-      if (decision.outputType === "skip") continue;
-      const cluster = clusters.find((c) => c.clusterId === decision.clusterId);
-      if (!cluster) continue;
-
-      if (options.dryRun) {
-        reporter.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
-        skippedOutputs += 1;
-        continue;
-      }
-
-      const conflict = options.conflict as "skip" | "rename" | "overwrite" | "merge";
-
-      if (decision.outputType === "skill") {
-        let baseDir: string | null = null;
-        if (decision.install === "repo") baseDir = repoSkillsDir;
-        if (decision.install === "user") baseDir = paths.userSkillsDir;
-        if (decision.install === "none") baseDir = options.out ? path.join(options.out, "skills") : null;
-        if (!baseDir) {
-          reporter.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
-          skippedOutputs += 1;
-          continue;
-        }
-        const result = generateSkill({
-          baseDir,
-          cluster,
-          name: decision.name,
-          description: decision.description,
-          conflict,
-          includeDirs: Boolean(options.includeAssetDirs)
-        });
-        if (result.skipped) {
-          reporter.warn(`Skipped skill (exists): ${decision.name}`);
-          skippedOutputs += 1;
-        } else {
-          reporter.info(`Generated skill at ${result.dir}`);
-          if (result.dir) outputPaths.add(result.dir);
-          generatedSkills += 1;
-        }
-      }
-
-      if (decision.outputType === "prompt") {
-        let baseDir: string | null = null;
-        if (decision.install === "user") baseDir = paths.userPromptsDir;
-        if (decision.install === "none") baseDir = options.out ? path.join(options.out, "prompts") : null;
-        if (!baseDir) {
-          reporter.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
-          skippedOutputs += 1;
-          continue;
-        }
-        const result = generatePrompt({
-          baseDir,
-          cluster,
-          name: decision.name,
-          description: decision.description,
-          conflict
-        });
-        if (result.skipped) {
-          reporter.warn(`Skipped prompt (exists): ${decision.name}`);
-          skippedOutputs += 1;
-        } else {
-          reporter.info(`Generated prompt at ${result.path}`);
-          if (result.path) outputPaths.add(result.path);
-          generatedPrompts += 1;
-        }
-      }
-
-      if (options.evaluate && decision.outputType === "skill") {
-        try {
-          const engine = createEngine(options);
-          const evalResult = await evaluateSkill(engine, cluster, decision.name);
-          evaluationResults.push(evalResult);
-          reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
-        } catch (err) {
-          reporter.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
-        }
-      }
-    }
-
-    if (evaluationResults.length) {
-      const evaluationStore = cache.readEvaluations();
-      evaluationStore.results.push(...evaluationResults);
-      evaluationStore.updatedAt = new Date().toISOString();
-      cache.writeEvaluations(evaluationStore);
-    }
-
-    const reportPath = path.join(state.reportsDir, `run-${Date.now()}.json`);
-    writeReport(reportPath, {
-      generatedAt: new Date().toISOString(),
-      decisions,
-      evaluation: evaluationResults
-    });
-    reporter.endSummary({
-      skills: generatedSkills,
-      prompts: generatedPrompts,
-      skipped: skippedOutputs,
-      reportPath,
-      outputPaths: Array.from(outputPaths)
+    reporter.info(`Using cached clusters: ${clusters.length}`);
+    reporter.info("Tip: rerun `codex-skill-extractor run` to rescan/mine new sessions.");
+    await reviewAndGenerateFromClusters({
+      options,
+      reporter,
+      clusters,
+      codexHome,
+      stateDir,
+      state,
+      cache
     });
   } catch (err) {
     reporter.error(formatUserFacingError(err));
@@ -1044,6 +1117,9 @@ cli.command("", "Run full pipeline (default)")
 
 cli.command("run", "Run full pipeline")
   .action(runEndToEnd);
+
+cli.command("review", "Review cached clusters and generate outputs")
+  .action(runReview);
 
 cli.command("feedback <skill> <helpful>", "Record feedback for a generated skill")
   .option("--note <note>", "Optional note")

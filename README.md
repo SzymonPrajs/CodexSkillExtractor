@@ -28,6 +28,7 @@ npm run extract_codex_skills
 - `doctor` — self-check (Codex home, sessions dir, state dir)
 - `scan` — build/refresh manifest of session logs
 - `run` — full end-to-end flow with interactive selection
+- `review` — run only the final step (review cached clusters + generate outputs)
 - `feedback <skill> <yes|no>` — record whether a generated skill was helpful
 - `diagnostics` — write a diagnostics bundle
 
