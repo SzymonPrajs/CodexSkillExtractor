@@ -1,4 +1,5 @@
 import { checkbox, input, select } from "@inquirer/prompts";
+import readline from "node:readline";
 import type { Cluster } from "../shared/schema.js";
 
 export type ClusterDecision = {
@@ -10,21 +11,38 @@ export type ClusterDecision = {
   mergeInto?: string;
 };
 
-export async function runInteractiveSelection(clusters: Cluster[]): Promise<ClusterDecision[]> {
+type CancelablePrompt<T> = Promise<T> & { cancel: () => void };
+
+async function promptWithEscCancel<T>(prompt: CancelablePrompt<T>): Promise<T | null> {
+  const onKeypress = (_: string, key: any) => {
+    if (key?.name === "escape") prompt.cancel();
+  };
+
+  readline.emitKeypressEvents(process.stdin);
+  process.stdin.on("keypress", onKeypress);
+  try {
+    return await prompt;
+  } catch (err: any) {
+    if (err?.name === "CancelPromptError") return null;
+    throw err;
+  } finally {
+    process.stdin.off("keypress", onKeypress);
+  }
+}
+
+export async function runInteractiveSelection(clusters: Cluster[]): Promise<ClusterDecision[] | null> {
   if (clusters.length === 0) return [];
 
-  const filter = await input({ message: "Filter clusters (optional):", default: "" });
-  const filtered = filter
-    ? clusters.filter((c) => c.canonical.title.toLowerCase().includes(filter.toLowerCase()))
-    : clusters;
-
-  const selectedIds = await checkbox({
+  const selectedIds = await promptWithEscCancel(checkbox({
     message: "Select clusters to act on:",
-    choices: filtered.map((c) => ({
+    instructions: "↑↓ navigate • space select • a all • i invert • esc cancel • ⏎ submit",
+    choices: clusters.map((c) => ({
       name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
       value: c.clusterId
     }))
-  });
+  }));
+
+  if (!selectedIds) return null;
 
   const decisions: ClusterDecision[] = [];
   for (const id of selectedIds) {
@@ -40,12 +58,13 @@ export async function runInteractiveSelection(clusters: Cluster[]): Promise<Clus
     }
     console.log("---\n");
 
-    const mergeInto = await input({
+    const mergeInto = await promptWithEscCancel(input({
       message: "Merge into another cluster ID (optional):",
       default: ""
-    });
+    }));
+    if (mergeInto == null) return null;
 
-    const outputType = await select({
+    const outputType = await promptWithEscCancel(select<"skill" | "prompt" | "skip">({
       message: `Output type for: ${cluster.canonical.title}`,
       choices: [
         { name: "Skill", value: "skill" },
@@ -53,7 +72,8 @@ export async function runInteractiveSelection(clusters: Cluster[]): Promise<Clus
         { name: "Skip", value: "skip" }
       ],
       default: cluster.recommendedOutput
-    }) as "skill" | "prompt" | "skip";
+    }));
+    if (outputType == null) return null;
 
     if (outputType === "skip") {
       decisions.push({
@@ -67,19 +87,21 @@ export async function runInteractiveSelection(clusters: Cluster[]): Promise<Clus
       continue;
     }
 
-    const name = await input({
+    const name = await promptWithEscCancel(input({
       message: "Name:",
       default: cluster.canonical.title
-    });
+    }));
+    if (name == null) return null;
 
-    const description = await input({
+    const description = await promptWithEscCancel(input({
       message: "Description:",
       default: cluster.canonical.description
-    });
+    }));
+    if (description == null) return null;
 
     let install: "repo" | "user" | "none" = "user";
     if (outputType === "skill") {
-      install = await select({
+      const selected = await promptWithEscCancel(select<"repo" | "user" | "none">({
         message: "Install location for skill:",
         choices: [
           { name: "Repo-scoped (.codex/skills)", value: "repo" },
@@ -87,16 +109,20 @@ export async function runInteractiveSelection(clusters: Cluster[]): Promise<Clus
           { name: "Do not install (generate only)", value: "none" }
         ],
         default: "repo"
-      });
+      }));
+      if (selected == null) return null;
+      install = selected;
     } else if (outputType === "prompt") {
-      install = await select({
+      const selected = await promptWithEscCancel(select<"user" | "none">({
         message: "Install prompt to user scope?",
         choices: [
           { name: "Yes (~/.codex/prompts)", value: "user" },
           { name: "No (generate only)", value: "none" }
         ],
         default: "user"
-      });
+      }));
+      if (selected == null) return null;
+      install = selected;
     }
 
     decisions.push({

@@ -787,16 +787,24 @@ async function reviewAndGenerateFromClusters(params: {
     .map((c) => c.canonical.title);
   params.reporter.suggested(suggestedTitles);
 
-  let decisions: ClusterDecision[] = params.options.install === "interactive"
-    ? await runInteractiveSelection(clusters)
-    : clusters.map((cluster) => ({
-        clusterId: cluster.clusterId,
-        outputType: cluster.recommendedOutput,
-        name: cluster.canonical.title,
-        description: cluster.canonical.description,
-        install: params.options.install,
-        mergeInto: undefined
-      }));
+  let decisions: ClusterDecision[];
+  if (params.options.install === "interactive") {
+    const selected = await runInteractiveSelection(clusters);
+    if (selected == null) {
+      params.reporter.info("Review canceled.");
+      return;
+    }
+    decisions = selected;
+  } else {
+    decisions = clusters.map((cluster) => ({
+      clusterId: cluster.clusterId,
+      outputType: cluster.recommendedOutput,
+      name: cluster.canonical.title,
+      description: cluster.canonical.description,
+      install: params.options.install,
+      mergeInto: undefined
+    }));
+  }
 
   // Apply any merge requests from the interactive UI
   if (decisions.some((d) => d.mergeInto)) {
