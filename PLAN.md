@@ -12,7 +12,7 @@
 
 1. **Scans Codex session logs** stored locally under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (restricted to 2025 & 2026 by default).
 2. **Builds a lightweight “index”** of what happened in each session (prompts + outcome summaries as the chat progresses), without reading every token.
-3. **Finds candidate reusable behaviors** (skills and/or prompts) by heuristics + a Codex-powered summarization pass.
+3. **Finds candidate reusable behaviors** (skills and/or prompts) primarily via **Codex** over a **compressed “synopsis” corpus** (user inputs + final outcomes), using heuristics only to **strip obvious noise** (tool output blobs, patch hunks, boilerplate env dumps, etc.).
 4. **Clusters similar candidates** so you don’t get 50 near-duplicate skills.
 5. Provides an **interactive terminal flow** where you select what to generate:
 
@@ -136,23 +136,29 @@ CodexSkillExtractor will implement a model selector, defaulting to:
 
    * streams JSONL lines → typed “events”
    * extracts “prompt & outcome summary” slices without loading everything
+   * produces two derived views:
 
-3. **Candidate Extractor**
+     * **SessionDigest** (thin but structured; can include tool call metadata and token stats)
+     * **SessionSynopsis** (aggressively compressed: user inputs + final outcomes; minimal/no tool detail)
 
-   * local heuristics to propose candidate reusable tasks
+3. **Corpus Builder (filters + packing)**
 
-4. **LLM Summarizer & Canonicalizer**
+   * removes obvious noise (tool outputs, patch hunks, boilerplate)
+   * batches many synopses into a few “corpus packets” sized for the model context window
+
+4. **LLM Miner & Canonicalizer (Codex-first)**
 
    * uses **Codex** (SDK preferred; optional app-server backend) to:
 
-     * summarize candidate tasks into canonical forms
-     * propose skill/prompt boundaries
-     * draft `SKILL.md` / prompt Markdown
+     * mine candidates directly from corpus packets (map step)
+     * consolidate/dedupe candidates across packets (reduce step)
+     * produce canonical skill/prompt specs (name/description/intent/triggers)
+     * (optionally) draft `SKILL.md` / prompt Markdown after human selection
 
-5. **Clustering & Deduping**
+5. **Consolidation & Clustering**
 
-   * groups similar candidates
-   * computes “importance” scores and recommended merges
+   * primarily Codex-driven dedupe/merge of mined candidates
+   * optional local similarity pre-grouping to reduce LLM load (feature-flagged)
 
 6. **Interactive TUI**
 
@@ -249,16 +255,98 @@ These are the core **intermediate objects** persisted between stages (as standal
       "additionalProperties": false,
       "properties": {
         "inputTokens": { "type": "integer", "minimum": 0 },
+        "cachedInputTokens": { "type": "integer", "minimum": 0 },
         "outputTokens": { "type": "integer", "minimum": 0 },
         "reasoningTokens": { "type": "integer", "minimum": 0 },
-        "toolTokens": { "type": "integer", "minimum": 0 }
+        "toolTokens": { "type": "integer", "minimum": 0 },
+        "totalTokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "userMessages": { "type": "integer", "minimum": 0 },
+        "assistantMessages": { "type": "integer", "minimum": 0 },
+        "assistantReasoning": { "type": "integer", "minimum": 0 },
+        "toolCalls": { "type": "integer", "minimum": 0 },
+        "toolOutputs": { "type": "integer", "minimum": 0 },
+        "customToolCalls": { "type": "integer", "minimum": 0 },
+        "customToolOutputs": { "type": "integer", "minimum": 0 },
+        "images": { "type": "integer", "minimum": 0 },
+        "inputTextParts": { "type": "integer", "minimum": 0 },
+        "outputTextParts": { "type": "integer", "minimum": 0 }
       }
     }
   }
 }
 ```
 
-### Candidate (heuristics output)
+### SessionSynopsis (compressed view for mining)
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionSynopsis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "createdAt", "sessionId", "date", "rolloutPath", "userInputs"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "sessionId": { "type": "string", "minLength": 1 },
+    "date": { "type": "string", "pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$" },
+    "rolloutPath": { "type": "string", "minLength": 1 },
+    "workingDirectory": { "type": "string" },
+    "userInputs": { "type": "array", "items": { "type": "string" } },
+    "finalOutcome": { "type": "string" },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "turns": { "type": "integer", "minimum": 0 },
+        "toolCalls": { "type": "integer", "minimum": 0 },
+        "images": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "cachedInput": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "redactions": { "type": "array", "items": { "type": "string" } }
+  }
+}
+```
+
+### CorpusPacket (batched synopses for fewer Codex calls)
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CorpusPacket",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "createdAt", "packetId", "sessionIds", "estimatedTokens", "format", "path"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "packetId": { "type": "string", "minLength": 1 },
+    "sessionIds": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "estimatedTokens": { "type": "integer", "minimum": 0 },
+    "format": { "enum": ["md", "json"] },
+    "path": { "type": "string", "minLength": 1 }
+  }
+}
+```
+
+### Candidate (Codex-mined)
 
 ```json
 {
@@ -266,44 +354,44 @@ These are the core **intermediate objects** persisted between stages (as standal
   "title": "Candidate",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "createdAt", "candidateId", "kindHint", "titleHint", "evidence", "signals"],
+  "required": ["schemaVersion", "createdAt", "candidateId", "classification", "title", "description", "intent", "supportingSessions"],
   "properties": {
     "schemaVersion": { "const": 1 },
     "createdAt": { "type": "string", "format": "date-time" },
     "candidateId": { "type": "string", "minLength": 1 },
-    "kindHint": { "enum": ["skill", "prompt", "unknown"] },
-    "titleHint": { "type": "string", "minLength": 1 },
-    "evidence": {
+    "classification": { "enum": ["skill", "prompt", "skip"] },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "intent": { "type": "string", "minLength": 1 },
+    "triggerHints": { "type": "array", "items": { "type": "string" } },
+    "inputs": { "type": "array", "items": { "type": "string" } },
+    "outputs": { "type": "array", "items": { "type": "string" } },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "supportingSessions": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["sessionId", "rolloutPath", "excerpt", "position"],
+        "required": ["sessionId", "rolloutPath"],
         "properties": {
           "sessionId": { "type": "string", "minLength": 1 },
           "rolloutPath": { "type": "string", "minLength": 1 },
-          "excerpt": { "type": "string", "minLength": 1 },
-          "position": { "type": "integer", "minimum": 0 }
+          "evidenceQuotes": { "type": "array", "items": { "type": "string" } }
         }
       }
     },
-    "signals": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "repeatedLanguageScore",
-        "longBackAndForthScore",
-        "toolHeavyScore",
-        "userTaughtItScore",
-        "successSignalScore"
-      ],
-      "properties": {
-        "repeatedLanguageScore": { "type": "number", "minimum": 0 },
-        "longBackAndForthScore": { "type": "number", "minimum": 0 },
-        "toolHeavyScore": { "type": "number", "minimum": 0 },
-        "userTaughtItScore": { "type": "number", "minimum": 0 },
-        "successSignalScore": { "type": "number", "minimum": 0 }
+    "needsMoreContext": { "type": "boolean" },
+    "contextRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "request"],
+        "properties": {
+          "sessionId": { "type": "string", "minLength": 1 },
+          "request": { "type": "string", "minLength": 1 }
+        }
       }
     }
   }
@@ -439,11 +527,14 @@ This should remain the **primary** path for typical usage, while other subcomman
 * `--max-sessions <n>`: limit scan (useful for first run)
 * `--max-tokens <n>`: budgeting guardrail for LLM calls (soft cap)
 * `--redact-secrets`: enable aggressive redaction before LLM calls
+* `--synopsis-mode outcomes-only|balanced`: default `balanced` (keep minimal tool metadata vs outcomes-only)
+* `--packet-max-tokens <n>`: target max tokens per corpus packet (e.g., 100k–200k)
+* `--mine-mode codex|hybrid`: default `codex` (hybrid keeps optional local pre-grouping)
 
 ### Interactive flow (recommended)
 
 1. **Scan summary**
-   “Found 1,248 sessions in 2025–2026; 215 new since last run; 53 look skill-worthy.”
+   “Found 1,248 sessions; 215 new/changed; built 8 corpus packets; Codex mined 53 candidates.”
 
 2. **Candidate clusters view**
    Each cluster shows:
@@ -500,11 +591,12 @@ Scan overview
   Notes: “Reasoning tokens” aren’t recorded in session logs.
 
 Stage progress
-  [1/5] Parsing sessions      ████████████░░  521/684
-  [2/5] Extracting candidates █████████░░░░░  145 found
-  [3/5] Canonicalizing        ⏳  18/145  ·  tokens 48k / 200k
-  [4/5] Clustering            ✔  37 clusters
-  [5/5] Ready for review      ✔  37 clusters (interactive)
+  [1/6] Parsing sessions      ████████████░░  521/684
+  [2/6] Building synopses     ███████████░░░  521/684
+  [3/6] Packing corpus        ✔  8 packets (est 180k tokens each)
+  [4/6] Mining candidates     ⏳  3/8 packets  ·  calls 3  ·  tokens 120k / 1.4M
+  [5/6] Consolidating clusters ✔  37 clusters (calls 1)
+  [6/6] Ready for review      ✔  37 clusters (interactive)
 
 Suggested now: “Repo bootstrapping checklist”, “API test harness setup”, …
 ```
@@ -739,10 +831,83 @@ type SessionDigest = {
 
   totals?: {
     inputTokens?: number;
+    cachedInputTokens?: number;
     outputTokens?: number;
     reasoningTokens?: number;
     toolTokens?: number;
+    totalTokens?: number;
   };
+
+  // Optional: richer counters derived from JSONL payloads.
+  // (Prefer this over guessing from `items` whenever possible.)
+  stats?: {
+    userMessages?: number;
+    assistantMessages?: number;
+    assistantReasoning?: number;
+    toolCalls?: number;
+    toolOutputs?: number;
+    customToolCalls?: number;
+    customToolOutputs?: number;
+    images?: number;
+    inputTextParts?: number;
+    outputTextParts?: number;
+  };
+};
+```
+
+### 3.3b Output: SessionSynopsis (compressed view for Codex mining)
+
+This is the main representation fed to Codex for “candidate mining”. It should be small and information-dense and intentionally omit noisy details.
+
+Design goals:
+
+* keep the *user intent* and the *final outcome* (what actually worked)
+* keep enough metadata to help Codex detect reusability (repo/workdir, high-level tool usage counts, token totals)
+* remove/replace blobs: tool outputs, patch hunks, boilerplate env dumps, long code blocks
+
+```ts
+type SessionSynopsis = {
+  schemaVersion: 1;
+  createdAt: string;
+  sessionId: string;
+  date: string; // YYYY-MM-DD
+  rolloutPath: string;
+  workingDirectory?: string;
+
+  userInputs: string[]; // usually 1..N, but truncated by policy
+  finalOutcome?: string; // assistant final message OR explicit summary event (if present)
+
+  counts?: {
+    turns?: number;
+    toolCalls?: number;
+    images?: number;
+  };
+  tokens?: {
+    input?: number;
+    cachedInput?: number;
+    output?: number;
+    reasoning?: number;
+    total?: number;
+  };
+
+  // Transparency: what was removed/normalized.
+  redactions?: string[]; // e.g., ["tool_outputs", "patch_hunks", "env_boilerplate"]
+};
+```
+
+### 3.3c Output: CorpusPacket (batch synopses into “few big docs”)
+
+Instead of calling Codex hundreds of times (per candidate/session), batch many `SessionSynopsis` objects into a small number of packets sized to fit the model context window. Each packet is a file under cache (Markdown or JSON).
+
+```ts
+type CorpusPacket = {
+  schemaVersion: 1;
+  createdAt: string;
+  packetId: string; // hash of contents
+  sessionIds: string[];
+  estimatedTokens: number;
+  format: "md" | "json"; // recommended: md with clear delimiters, or JSON array
+  path: string; // file path under cache
 };
 ```
 
@@ -760,96 +925,64 @@ Before any LLM call later, implement a redaction step:
 
 ---
 
-## Stage 4 — Candidate discovery (heuristics-only pass)
+## Stage 4 — Corpus preparation (filters + synopses + packing)
 
-This stage proposes a long list of candidate “skills/prompt candidates” without spending tokens.
+This stage prepares a high-signal “corpus” that Codex can mine efficiently. Heuristics here are **not** trying to *discover* skills; they’re only trying to **strip noise** and preserve the parts that matter.
 
-### 4.1 Candidate definition
+### 4.1 Keep vs drop (initial policy)
 
-A **candidate** is a reusable unit with:
+**Keep (high-signal):**
 
-* a short label
-* evidence (where it came from)
-* score signals (how “skill-like” it is)
+* user inputs (intent + constraints + “do it like this” corrections)
+* final outcomes (assistant final message, or explicit summary events if present)
+* light metadata: workdir/repo hint, turn/tool/image counts, token totals when available
 
-```ts
-type Candidate = {
-  schemaVersion: 1;
-  createdAt: string; // ISO-8601
-  candidateId: string;
-  kindHint: "skill" | "prompt" | "unknown";
-  titleHint: string;
-  evidence: Array<{
-    sessionId: string;
-    rolloutPath: string;
-    excerpt: string; // short
-    position: number; // where in session
-  }>;
-  signals: {
-    repeatedLanguageScore: number;
-    longBackAndForthScore: number;
-    toolHeavyScore: number;
-    userTaughtItScore: number;
-    successSignalScore: number;
-  };
-};
-```
+**Drop/Compress (low-signal noise):**
 
-### 4.2 Heuristics to find candidates
+* raw tool output blobs (keep only tool name + command + exit/short status)
+* full patch hunks (keep only file paths touched + 1–2 line summary)
+* repeated environment boilerplate (`<environment_context>`, config echoes)
+* huge code blocks (replace with `[code omitted]` unless it is the final delivered artifact)
 
-Use multiple detectors:
+This policy should be configurable and reported to the user at runtime (“filters applied”).
 
-**A) Repeated prompt templates**
+### 4.2 Build `SessionSynopsis` objects
 
-* Same opening phrase used across sessions
-* Same structure with placeholders (“Given X, do Y, output Z”)
+From each `SessionDigest` (or directly from JSONL), produce a `SessionSynopsis`:
 
-→ likely **custom prompt** candidate.
+* `userInputs`: keep all user messages, but cap by max chars/messages (configurable)
+* `finalOutcome`: prefer last assistant message; else latest summary event; else empty
+* keep token totals and message/tool/image counts when present
+* record what was removed in `redactions[]` for transparency
 
-**B) “User taught the agent” patterns**
+Persist synopses to cache so reruns don’t rebuild them.
 
-* user message contains step-by-step procedure
-* lots of constraints
-* “no, do it like this…” messages
+### 4.3 Packetization (“few big docs”)
 
-→ likely **skill** candidate.
+Batch many synopses into a small number of `CorpusPacket`s sized to fit the model context window.
 
-**C) Tool-heavy workflows**
+Recommended packet format: Markdown with clear separators:
 
-* sequence of shell commands appears repeatedly
-* recurring file operations patterns
+* each session block starts with `## Session <id> (<date>)`
+* include compact metadata (workdir, token totals, tool counts, images)
+* then `### User` and `### Outcome`
 
-→ likely **skill** candidate (possibly script-backed).
+Persist packets and their hashes so you only re-mine packets that changed.
 
-**D) High effort sessions**
+### 4.4 Open questions / decisions to confirm
 
-* many turns, high token usage, or long duration (if timestamps exist)
-* multiple revisions before success
-
-→ likely candidate, *but only if it generalizes*.
-
-**E) “Success confirmation”**
-
-* user says “that works”, “perfect”, “we’ll do this again”, etc.
-* or final summary shows success
-
-→ candidates with confirmation should rank higher.
-
-### 4.3 Candidate output
-
-At the end of Stage 4 you should have:
-
-* many candidates (raw, redundant)
-* per candidate: evidence and a “why it was detected”
-* no LLM usage yet
-
-Persist in cache.
+1. **“Outcome” definition:** should `finalOutcome` be strictly the last assistant message, or prefer explicit “summary” events when present (and fall back to last assistant message otherwise)?
+2. **Tool visibility:** do we want to drop tool calls entirely, or keep a minimal per-session “tool trace” (tool name + command, no outputs) as metadata so Codex can still discover workflow skills?
+3. **Patch handling:** for `apply_patch`, do we keep only touched file paths, or also include a 1–2 line natural-language patch summary?
+4. **Mid-session assistant text:** should synopses include only final outcomes, or also include a small number of intermediate assistant summaries/plans when present?
+5. **Packet format:** Markdown (human-readable, easy to cite) vs JSON (easier to validate). Default recommendation: Markdown with rigid delimiters.
+6. **Scale target:** do you want one “big packet” up to the model limit, or multiple medium packets (safer reruns, easier caching)?
 
 ---
 
-## Stage 5 — Codex-powered canonicalization and summarization
+## Stage 5 — Codex-driven mining (batch) + canonicalization (map/reduce)
 
-Now we spend tokens, but carefully.
+Now we spend tokens, but in **large, efficient batches** (dozens to hundreds of sessions per call) rather than hundreds of tiny calls.
 
 ### 5.1 Engine choice
 
@@ -875,35 +1008,72 @@ You can pass model either through:
 * CLI global flag `--model`
 * or via `-c model="..."` overrides (Codex supports config overrides).
 
-### 5.3 Token-saving strategy: “thin → canonical” prompts
+### 5.3 Map step: mine candidates from each `CorpusPacket`
 
-For each candidate, do **not** send full transcripts.
+Instead of “one candidate → one Codex call”, do “one packet → one Codex call”.
 
-Send:
+For each packet, call Codex with a prompt like:
 
-* 1–5 short evidence excerpts
-* the SessionDigest “thin items” around those excerpts (small window)
-* signals (“this occurred in 7 sessions, tool heavy, etc.”)
+* “Given these session synopses, propose reusable Codex skills and/or custom prompts.”
+* “Return **structured JSON** candidates with: classification, name, description, intent, trigger hints, and supporting sessionIds.”
+* “For each candidate, cite 1–5 supporting sessions and include short evidence quotes.”
+* “Also return sessions to ignore (one-offs) with a short reason.”
 
-Ask Codex to output **structured JSON** (strongly recommended) so the pipeline is reliable and machine-readable.
+Cache the mining result per packet and only re-run for changed packets.
 
-The Codex SDK supports output schemas; for `app-server`, validate/repair JSON defensively.
+### 5.4 Candidate schema (Codex-mined)
 
-### 5.4 Canonical candidate output schema
+The mined candidate format should be stable and machine-readable:
 
-Ask Codex for:
+```ts
+type Candidate = {
+  schemaVersion: 1;
+  createdAt: string;
+  candidateId: string;
+  classification: "skill" | "prompt" | "skip";
+  title: string;
+  description: string;
+  intent: string;
+  triggerHints?: string[];
+  inputs?: string[];
+  outputs?: string[];
+  limitations?: string[];
+  supportingSessions: Array<{
+    sessionId: string;
+    rolloutPath: string;
+    evidenceQuotes?: string[]; // short, optional
+  }>;
 
-* canonical intent statement
-* classification (skill vs prompt vs skip)
-* “trigger language” suggestions (for skill description)
-* draft names and short descriptions
-* “inputs/outputs” list
-* warnings/limitations
-* suggested script assets (if any)
+  // If Codex needs more detail than the synopsis provides.
+  needsMoreContext?: boolean;
+  contextRequests?: Array<{
+    sessionId: string;
+    request: string; // e.g., "show the final patch summary" / "include tool command list"
+  }>;
+};
+```
+
+### 5.5 Optional deep-dive step (only when needed)
+
+If `needsMoreContext` is true for important candidates, run a targeted second pass:
+
+* load the full `SessionDigest` for the referenced sessions
+* provide a bounded excerpt window (user inputs + final outcome + minimal tool metadata)
+* ask Codex to refine the candidate spec
+
+This keeps additional calls small and targeted.
+
+### 5.6 Reduce step: consolidate across packets
+
+Take all mined candidates from all packets (now much smaller than raw sessions) and ask Codex to:
+
+* merge duplicates
+* split overly broad candidates
+* output final `Cluster` objects (or cluster ids for candidates)
 
 ---
 
-## Stage 6 — Similarity clustering (merge duplicates, prioritize)
+## Stage 6 — Consolidation + clustering (Codex-first)
 
 ### 6.1 Why clustering matters
 
@@ -914,18 +1084,18 @@ Without clustering you’ll generate:
 
 Codex docs explicitly warn that overlapping skill intents can prevent correct triggering; descriptions should be narrowed and tested.
 
-### 6.2 Hybrid clustering approach (recommended)
+### 6.2 Clustering strategy (Codex-first; optional local pre-grouping)
 
-To minimize token usage:
+Default (recommended):
 
-1. **Local similarity pre-clustering**
+* rely on **Stage 5.6 reduce step**: Codex merges duplicates and returns final clusters directly from the mined candidate set.
 
-   * compute simple signatures:
+Optional optimization (only if needed for scale/cost):
 
-     * tokenized title
-     * n-gram hashes
-     * optional embeddings if you have a cheap embedding model available
-   * create rough groups
+1. **Local pre-grouping (cheap)**
+
+   * group by title/trigger token overlap and other cheap signatures
+   * goal is *not* to decide correctness, only to reduce the candidate list size per Codex call
 
 2. **Codex merge refinement**
 
