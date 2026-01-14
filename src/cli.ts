@@ -21,9 +21,15 @@ import { AppServerEngine } from "./engine/appServerEngine.js";
 import type { Engine } from "./engine/types.js";
 import { runInteractiveSelection } from "./ui/interactive.js";
 import type { ClusterDecision } from "./ui/interactive.js";
+import { createReporter } from "./ui/reporter.js";
+import type { Reporter } from "./ui/reporter.js";
 import { generatePrompt, generateSkill } from "./engine/generateArtifacts.js";
 import { evaluateSkill } from "./engine/evaluate.js";
 import { summarizeCandidates, summarizeClusters, writeReport } from "./commands/describe.js";
+import { computeDigestMetrics } from "./shared/metrics.js";
+import type { Candidate, Cluster } from "./shared/schema.js";
+import type { Manifest } from "./cache/types.js";
+import type { ScanStats } from "./scan/scan.js";
 
 const VERSION = "0.1.0";
 
@@ -61,6 +67,9 @@ cli.option("--ignore-content <regex>", "Skip sessions whose content matches rege
 cli.option("--ignore-workdir <substr>", "Skip sessions whose working directory contains this substring", { default: "" });
 cli.option("--use-embeddings", "Use a lightweight embedding signature for clustering", { default: false });
 cli.option("--verbose", "Verbose logging", { default: false });
+cli.option("--json", "Emit JSON logs", { default: false });
+cli.option("--plain", "Disable fancy output", { default: false });
+cli.option("--no-ui", "Disable fancy output", { default: false });
 cli.option("--reset-cache", "Clear cache before running", { default: false });
 
 function parseYears(value: string): number[] {
@@ -78,6 +87,46 @@ function parseIgnorePaths(value: string): string[] {
     .filter(Boolean);
 }
 
+function createReporterFromOptions(options: any) {
+  const plain = Boolean(
+    options.plain ||
+    options.noUi ||
+    options.json ||
+    options.verbose ||
+    !process.stdout.isTTY
+  );
+  return createReporter({ plain, verbose: options.verbose, json: options.json });
+}
+
+type DigestBuildResult = {
+  cache: FileCache;
+  manifest: Manifest;
+  scanStats: ScanStats;
+  diff: ReturnType<typeof diffManifest>;
+  parsedCount: number;
+  skippedContent: number;
+  skippedWorkdir: number;
+};
+
+type CandidateBuildResult = DigestBuildResult & {
+  candidates: Candidate[];
+  candidatesUpToDate: boolean;
+};
+
+type ClusterBuildResult = CandidateBuildResult & {
+  clusters: Cluster[];
+  clustersUpToDate: boolean;
+  canonicalStats?: {
+    total: number;
+    processed: number;
+    calls: number;
+    skippedBudget: number;
+    failed: number;
+    estimatedTokensUsed: number;
+    budget: number | null;
+  };
+};
+
 function getCache(codexHome: string): FileCache {
   const paths = getCodexPaths(codexHome);
   const cache = new FileCache(paths.cacheDir);
@@ -92,8 +141,7 @@ async function resetCache(codexHome: string): Promise<void> {
   }
 }
 
-async function runSelfCheck(codexHome: string) {
-  const logger = createLogger();
+async function runSelfCheck(codexHome: string, reporter?: Reporter) {
   const paths = getCodexPaths(codexHome);
   if (!fs.existsSync(paths.codexHome)) {
     throw new Error(`Codex home not found: ${paths.codexHome}`);
@@ -104,20 +152,23 @@ async function runSelfCheck(codexHome: string) {
   try {
     await execa("which", ["codex"]);
   } catch {
-    logger.warn("codex binary not found in PATH. Engine calls may fail.");
+    if (reporter) reporter.warn("codex binary not found in PATH. Engine calls may fail.");
+    else console.warn("codex binary not found in PATH. Engine calls may fail.");
   }
   ensureDir(paths.cacheDir);
   ensureDir(paths.reportsDir);
-  logger.info("Self-check OK.");
+  if (reporter) reporter.info("Self-check OK.");
+  else console.log("Self-check OK.");
 }
 
 async function runScan(options: any) {
-  const logger = createLogger({ verbose: options.verbose });
+  const reporter = createReporterFromOptions(options);
+  const logger = createLogger({ verbose: options.verbose, json: options.json });
   const codexHome = resolveCodexHome(options.codexHome);
   if (options.resetCache) await resetCache(codexHome);
   const cache = getCache(codexHome);
   const manifestPrev = cache.readManifest();
-  const manifest = await scanSessions({
+  const { manifest, stats } = await scanSessions({
     codexHome,
     years: parseYears(options.years),
     since: options.since,
@@ -132,20 +183,29 @@ async function runScan(options: any) {
     updatedAt: new Date().toISOString()
   });
 
-  logger.info(`Found ${Object.keys(manifest.entries).length} rollout files.`);
-  logger.info(`New/changed: ${diff.newOrChanged.length}, unchanged: ${diff.unchanged.length}`);
+  const ignored = stats.ignoredPath + stats.ignoredDate + stats.ignoredInvalidDate;
+  reporter.section("Scan overview");
+  reporter.scanOverview({
+    sessionsFound: Object.keys(manifest.entries).length,
+    newOrChanged: diff.newOrChanged.length,
+    ignored
+  });
+  if (options.verbose || options.json) {
+    logger.info(`Found ${Object.keys(manifest.entries).length} rollout files.`);
+    logger.info(`New/changed: ${diff.newOrChanged.length}, unchanged: ${diff.unchanged.length}`);
+  }
 
   if (options.list) {
-    diff.newOrChanged.forEach((entry) => logger.info(`NEW: ${entry.rolloutPath}`));
+    diff.newOrChanged.forEach((entry) => reporter.info(`NEW: ${entry.rolloutPath}`));
   }
 }
 
-async function buildDigests(options: any) {
-  const logger = createLogger({ verbose: options.verbose });
+async function buildDigests(options: any, reporter?: Reporter, parseLabel = "Parsing sessions"): Promise<DigestBuildResult> {
+  const logger = createLogger({ verbose: options.verbose, json: options.json });
   const codexHome = resolveCodexHome(options.codexHome);
   if (options.resetCache) await resetCache(codexHome);
   const cache = getCache(codexHome);
-  const manifest = await scanSessions({
+  const { manifest, stats: scanStats } = await scanSessions({
     codexHome,
     years: parseYears(options.years),
     since: options.since,
@@ -156,18 +216,37 @@ async function buildDigests(options: any) {
   const diff = diffManifest(manifest, previous);
   const maxSessions = Number(options.maxSessions || 0);
 
-  logger.info(`Scan summary: ${Object.keys(manifest.entries).length} sessions, ${diff.newOrChanged.length} new/changed.`);
+  if (options.verbose || options.json) {
+    logger.info(`Scan summary: ${Object.keys(manifest.entries).length} sessions, ${diff.newOrChanged.length} new/changed.`);
+  }
+  if (reporter) {
+    const ignored = scanStats.ignoredPath + scanStats.ignoredDate + scanStats.ignoredInvalidDate;
+    reporter.section("Scan overview");
+    reporter.scanOverview({
+      sessionsFound: Object.keys(manifest.entries).length,
+      newOrChanged: diff.newOrChanged.length,
+      ignored
+    });
+    reporter.section("Stage progress");
+  }
   const toProcess = maxSessions > 0 ? diff.newOrChanged.slice(0, maxSessions) : diff.newOrChanged;
-  logger.info(`Parsing ${toProcess.length} rollout files...`);
+  if (options.verbose || options.json) logger.info(`Parsing ${toProcess.length} rollout files...`);
 
   const ignoreRegex = options.ignoreContent ? new RegExp(options.ignoreContent, "i") : null;
   const ignoreWorkdirs = parseIgnorePaths(options.ignoreWorkdir);
+  const progress = reporter?.startProgress(parseLabel, toProcess.length);
+  let processed = 0;
+  let skippedContent = 0;
+  let skippedWorkdir = 0;
 
   for (const entry of toProcess) {
     if (ignoreRegex) {
       const shouldSkip = await fileContainsPattern(entry.rolloutPath, ignoreRegex);
       if (shouldSkip) {
-        logger.info(`Skipping ${entry.rolloutPath} (ignore-content match)`);
+        skippedContent += 1;
+        if (options.verbose || options.json) logger.info(`Skipping ${entry.rolloutPath} (ignore-content match)`);
+        processed += 1;
+        progress?.update(processed, { detail: "skip content" });
         continue;
       }
     }
@@ -180,11 +259,18 @@ async function buildDigests(options: any) {
       redactSecrets: options.redactSecrets !== false
     });
     if (digest.workingDirectory && ignoreWorkdirs.some((w) => digest.workingDirectory!.includes(w))) {
-      logger.info(`Skipping ${entry.rolloutPath} (ignore-workdir match)`);
+      skippedWorkdir += 1;
+      if (options.verbose || options.json) logger.info(`Skipping ${entry.rolloutPath} (ignore-workdir match)`);
+      processed += 1;
+      progress?.update(processed, { detail: "skip workdir" });
       continue;
     }
     cache.writeDigest(entry.rolloutKey, digest);
+    processed += 1;
+    progress?.update(processed);
   }
+
+  progress?.stop(`Parsed ${processed} sessions.`);
 
   cache.writeManifest({
     ...manifest,
@@ -192,21 +278,40 @@ async function buildDigests(options: any) {
     updatedAt: new Date().toISOString()
   });
 
-  return { cache, manifest };
+  return {
+    cache,
+    manifest,
+    scanStats,
+    diff,
+    parsedCount: processed,
+    skippedContent,
+    skippedWorkdir
+  };
 }
 
-async function buildCandidates(options: any) {
-  const logger = createLogger({ verbose: options.verbose });
-  const { cache } = await buildDigests(options);
+async function buildCandidates(
+  options: any,
+  reporter?: Reporter,
+  digestResult?: DigestBuildResult,
+  candidateLabel = "Extracting candidates"
+): Promise<CandidateBuildResult> {
+  const logger = createLogger({ verbose: options.verbose, json: options.json });
+  const digest = digestResult ?? await buildDigests(options, reporter);
+  const { cache } = digest;
   const digests = cache.listDigests();
   const digestKeys = cache.listDigestKeys();
   const digestKeysHash = sha1(digestKeys.sort().join("|"));
   const index = cache.readCandidatesIndex();
   if (index && index.digestKeysHash === digestKeysHash) {
-    logger.info("Candidates are up to date.");
-    return cache.listCandidates();
+    if (options.verbose || options.json) logger.info("Candidates are up to date.");
+    return {
+      ...digest,
+      candidates: cache.listCandidates(),
+      candidatesUpToDate: true
+    };
   }
 
+  const spinner = reporter?.startSpinner(candidateLabel);
   const candidates = extractCandidates(digests);
   for (const candidate of candidates) {
     cache.writeCandidate(candidate);
@@ -218,8 +323,12 @@ async function buildCandidates(options: any) {
     digestKeysHash,
     candidateIds: candidates.map((c) => c.candidateId)
   });
-  logger.info(`Extracted ${candidates.length} candidates.`);
-  return candidates;
+  spinner?.succeed(`Extracted ${candidates.length} candidates.`);
+  return {
+    ...digest,
+    candidates,
+    candidatesUpToDate: false
+  };
 }
 
 function createEngine(options: any): Engine {
@@ -231,20 +340,49 @@ function createEngine(options: any): Engine {
   return new SdkEngine(config);
 }
 
-async function buildClusters(options: any) {
-  const logger = createLogger({ verbose: options.verbose });
-  const cache = getCache(resolveCodexHome(options.codexHome));
-  const candidates = await buildCandidates(options);
+function formatCompact(value: number): string {
+  return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+}
+
+async function buildClusters(
+  options: any,
+  reporter?: Reporter,
+  candidateResult?: CandidateBuildResult,
+  canonicalLabel = "Canonicalizing",
+  clusterLabel = "Clustering"
+): Promise<ClusterBuildResult> {
+  const logger = createLogger({ verbose: options.verbose, json: options.json });
+  const result = candidateResult ?? await buildCandidates(options, reporter);
+  const cache = result.cache;
+  const candidates = result.candidates;
   const candidateIdsHash = sha1(candidates.map((c) => c.candidateId).sort().join("|"));
   const index = cache.readClustersIndex();
   if (index && index.candidateIdsHash === candidateIdsHash) {
-    logger.info("Clusters are up to date.");
-    return cache.listClusters();
+    if (options.verbose || options.json) logger.info("Clusters are up to date.");
+    return {
+      ...result,
+      clusters: cache.listClusters(),
+      clustersUpToDate: true
+    };
   }
 
   const digestsBySession = new Map(cache.listDigests().map((d) => [d.sessionId, d]));
   const engine = createEngine(options);
-  const canonicalMap = await canonicalizeCandidates(engine, candidates, digestsBySession, Number(options.maxTokens || 0));
+  const progress = reporter?.startProgress(canonicalLabel, candidates.length);
+  const { map: canonicalMap, stats: canonicalStats } = await canonicalizeCandidates(engine, candidates, digestsBySession, {
+    maxTokens: Number(options.maxTokens || 0),
+    onProgress: (p) => {
+      const tokenLabel = p.budgetRemaining != null
+        ? `tokens ${formatCompact(p.estimatedTokensUsed)} / ${formatCompact(p.estimatedTokensUsed + p.budgetRemaining)}`
+        : `tokens ${formatCompact(p.estimatedTokensUsed)} (est.)`;
+      const extra = `calls ${p.calls}`;
+      progress?.update(p.processed, { detail: p.lastTitle, extra: `${tokenLabel} | ${extra}` });
+    }
+  });
+  progress?.stop(
+    `Canonicalized ${canonicalStats.processed} candidates (calls ${canonicalStats.calls}, est tokens ${formatCompact(canonicalStats.estimatedTokensUsed)}).`
+  );
+  const clusterSpinner = reporter?.startSpinner(clusterLabel);
   let clusters = clusterCandidates(candidates, canonicalMap, { useEmbeddings: Boolean(options.useEmbeddings) });
   if (options.refineClusters) {
     clusters = await refineClusters(engine, clusters, candidates);
@@ -259,13 +397,73 @@ async function buildClusters(options: any) {
     candidateIdsHash,
     clusterIds: clusters.map((c) => c.clusterId)
   });
-  logger.info(`Built ${clusters.length} clusters.`);
-  return clusters;
+  clusterSpinner?.succeed(`Built ${clusters.length} clusters.`);
+  return {
+    ...result,
+    clusters,
+    clustersUpToDate: false,
+    canonicalStats
+  };
 }
 
 async function runEndToEnd(options: any) {
-  const logger = createLogger({ verbose: options.verbose });
-  let clusters = await buildClusters(options);
+  const reporter = createReporterFromOptions(options);
+  reporter.header({
+    model: options.model,
+    reasoningEffort: options.reasoningEffort,
+    engine: options.engine,
+    codexHome: resolveCodexHome(options.codexHome),
+    years: parseYears(options.years),
+    since: options.since,
+    until: options.until
+  });
+
+  const digestResult = await buildDigests(options, reporter, "[1/5] Parsing sessions");
+  const digestMetrics = computeDigestMetrics(digestResult.cache.listDigests());
+  reporter.section("Session details");
+  reporter.digestOverview({
+    turns: digestMetrics.userPrompts + digestMetrics.assistantSummaries + digestMetrics.assistantPlans,
+    userTurns: digestMetrics.userPrompts,
+    assistantTurns: digestMetrics.assistantSummaries,
+    planTurns: digestMetrics.assistantPlans,
+    toolCalls: digestMetrics.toolCalls,
+    tokens: {
+      input: digestMetrics.tokens.input,
+      output: digestMetrics.tokens.output,
+      reasoning: digestMetrics.tokens.reasoning,
+      tool: digestMetrics.tokens.tool
+    }
+  });
+  if (digestResult.skippedContent || digestResult.skippedWorkdir) {
+    reporter.info(`Ignored by filters: content ${digestResult.skippedContent} | workdir ${digestResult.skippedWorkdir}`);
+  }
+
+  const candidateResult = await buildCandidates(options, reporter, digestResult, "[2/5] Extracting candidates");
+  if (candidateResult.candidatesUpToDate) {
+    reporter.info("Candidates are up to date.");
+  }
+  reporter.info(`Candidates to consider: ${candidateResult.candidates.length}`);
+
+  const clusterResult = await buildClusters(
+    options,
+    reporter,
+    candidateResult,
+    "[3/5] Canonicalizing",
+    "[4/5] Clustering"
+  );
+  if (clusterResult.clustersUpToDate) {
+    reporter.info("Clusters are up to date.");
+  }
+
+  let clusters = clusterResult.clusters;
+  reporter.info(`Clusters ready: ${clusters.length}`);
+  reporter.info(`[5/5] Ready for review: ${clusters.length} clusters (interactive)`);
+  const suggestedTitles = [...clusters]
+    .sort((a, b) => (b.scores?.value || 0) - (a.scores?.value || 0))
+    .slice(0, 3)
+    .map((c) => c.canonical.title);
+  reporter.suggested(suggestedTitles);
+
   let decisions: ClusterDecision[] = options.install === "interactive"
     ? await runInteractiveSelection(clusters)
     : clusters.map((cluster) => ({
@@ -293,7 +491,7 @@ async function runEndToEnd(options: any) {
     decisions = decisions.filter((d) => d.outputType !== "skip");
   }
   if (decisions.length === 0) {
-    logger.info("No selections made.");
+    reporter.warn("No selections made.");
     return;
   }
 
@@ -304,6 +502,10 @@ async function runEndToEnd(options: any) {
   cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
 
   const evaluationResults: any[] = [];
+  let generatedSkills = 0;
+  let generatedPrompts = 0;
+  let skippedOutputs = 0;
+  const outputPaths = new Set<string>();
 
   for (const decision of decisions) {
     if (decision.outputType === "skip") continue;
@@ -311,7 +513,8 @@ async function runEndToEnd(options: any) {
     if (!cluster) continue;
 
     if (options.dryRun) {
-      logger.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
+      reporter.info(`[dry-run] Would generate ${decision.outputType}: ${decision.name}`);
+      skippedOutputs += 1;
       continue;
     }
 
@@ -323,7 +526,8 @@ async function runEndToEnd(options: any) {
       if (decision.install === "user") baseDir = paths.userSkillsDir;
       if (decision.install === "none") baseDir = options.out ? path.join(options.out, "skills") : null;
       if (!baseDir) {
-        logger.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
+        reporter.info(`Skipping skill generation for ${decision.name} (install=none, no --out)`);
+        skippedOutputs += 1;
         continue;
       }
       const result = generateSkill({
@@ -335,9 +539,12 @@ async function runEndToEnd(options: any) {
         includeDirs: Boolean(options.includeAssetDirs)
       });
       if (result.skipped) {
-        logger.warn(`Skipped skill (exists): ${decision.name}`);
+        reporter.warn(`Skipped skill (exists): ${decision.name}`);
+        skippedOutputs += 1;
       } else {
-        logger.info(`Generated skill at ${result.dir}`);
+        reporter.info(`Generated skill at ${result.dir}`);
+        if (result.dir) outputPaths.add(result.dir);
+        generatedSkills += 1;
       }
     }
 
@@ -346,7 +553,8 @@ async function runEndToEnd(options: any) {
       if (decision.install === "user") baseDir = paths.userPromptsDir;
       if (decision.install === "none") baseDir = options.out ? path.join(options.out, "prompts") : null;
       if (!baseDir) {
-        logger.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
+        reporter.info(`Skipping prompt generation for ${decision.name} (install=none, no --out)`);
+        skippedOutputs += 1;
         continue;
       }
       const result = generatePrompt({
@@ -357,9 +565,12 @@ async function runEndToEnd(options: any) {
         conflict
       });
       if (result.skipped) {
-        logger.warn(`Skipped prompt (exists): ${decision.name}`);
+        reporter.warn(`Skipped prompt (exists): ${decision.name}`);
+        skippedOutputs += 1;
       } else {
-        logger.info(`Generated prompt at ${result.path}`);
+        reporter.info(`Generated prompt at ${result.path}`);
+        if (result.path) outputPaths.add(result.path);
+        generatedPrompts += 1;
       }
     }
 
@@ -368,9 +579,9 @@ async function runEndToEnd(options: any) {
         const engine = createEngine(options);
         const evalResult = await evaluateSkill(engine, cluster, decision.name);
         evaluationResults.push(evalResult);
-        logger.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
+        reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
       } catch (err) {
-        logger.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
+        reporter.warn(`Evaluation failed for ${decision.name}: ${String(err)}`);
       }
     }
   }
@@ -388,14 +599,19 @@ async function runEndToEnd(options: any) {
     decisions,
     evaluation: evaluationResults
   });
-  logger.info(`Wrote report to ${reportPath}`);
-
-  logger.info("Done. Restart Codex to load new skills/prompts.");
+  reporter.endSummary({
+    skills: generatedSkills,
+    prompts: generatedPrompts,
+    skipped: skippedOutputs,
+    reportPath,
+    outputPaths: Array.from(outputPaths)
+  });
 }
 
 cli.command("doctor", "Run self-checks").action(async (options) => {
   const codexHome = resolveCodexHome(options.codexHome);
-  await runSelfCheck(codexHome);
+  const reporter = createReporterFromOptions(options);
+  await runSelfCheck(codexHome, reporter);
 });
 
 cli.command("scan", "Scan sessions and update manifest")
@@ -405,26 +621,28 @@ cli.command("scan", "Scan sessions and update manifest")
 cli.command("candidates", "Extract candidates from cached digests")
   .option("--out <path>", "Write JSON report to this path")
   .action(async (options) => {
-    const candidates = await buildCandidates(options);
-    const logger = createLogger({ verbose: options.verbose });
-    logger.info(`Candidates: ${candidates.length}`);
-    summarizeCandidates(candidates, 10).forEach((line) => logger.info(line));
+    const reporter = createReporterFromOptions(options);
+    const result = await buildCandidates(options, reporter);
+    reporter.section("Candidates");
+    reporter.info(`Candidates: ${result.candidates.length}`);
+    summarizeCandidates(result.candidates, 10).forEach((line) => reporter.info(line));
     if (options.out) {
-      writeReport(options.out, candidates);
-      logger.info(`Wrote report to ${options.out}`);
+      writeReport(options.out, result.candidates);
+      reporter.info(`Wrote report to ${options.out}`);
     }
   });
 
 cli.command("clusters", "Build clusters from canonicalized candidates")
   .option("--out <path>", "Write JSON report to this path")
   .action(async (options) => {
-    const clusters = await buildClusters(options);
-    const logger = createLogger({ verbose: options.verbose });
-    logger.info(`Clusters: ${clusters.length}`);
-    summarizeClusters(clusters, 10).forEach((line) => logger.info(line));
+    const reporter = createReporterFromOptions(options);
+    const result = await buildClusters(options, reporter);
+    reporter.section("Clusters");
+    reporter.info(`Clusters: ${result.clusters.length}`);
+    summarizeClusters(result.clusters, 10).forEach((line) => reporter.info(line));
     if (options.out) {
-      writeReport(options.out, clusters);
-      logger.info(`Wrote report to ${options.out}`);
+      writeReport(options.out, result.clusters);
+      reporter.info(`Wrote report to ${options.out}`);
     }
   });
 
@@ -448,8 +666,8 @@ cli.command("feedback <skill> <helpful>", "Record feedback for a generated skill
     };
     store.updatedAt = new Date().toISOString();
     cache.writeFeedback(store);
-    const logger = createLogger({ verbose: options.verbose });
-    logger.info(`Recorded feedback for ${skill}: ${isHelpful ? "helpful" : "not helpful"}`);
+    const reporter = createReporterFromOptions(options);
+    reporter.info(`Recorded feedback for ${skill}: ${isHelpful ? "helpful" : "not helpful"}`);
   });
 
 cli.command("diagnostics", "Write a diagnostics bundle")
@@ -470,8 +688,8 @@ cli.command("diagnostics", "Write a diagnostics bundle")
     };
     const outPath = options.out || path.join(getCodexPaths(codexHome).reportsDir, `diagnostics-${Date.now()}.json`);
     writeReport(outPath, diagnostics);
-    const logger = createLogger({ verbose: options.verbose });
-    logger.info(`Wrote diagnostics to ${outPath}`);
+    const reporter = createReporterFromOptions(options);
+    reporter.info(`Wrote diagnostics to ${outPath}`);
   });
 
 cli.help();

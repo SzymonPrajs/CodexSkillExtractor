@@ -316,3 +316,14 @@ Use this as the “source of truth” for implementation progress.
   - [ ] create cache and generate outputs
 
 **Definition of done:** You can publish, and a new user can follow README to get value quickly.
+
+---
+
+## MVP-8 — CLI polish (single command + terminal UX)
+
+- [x] Separate build from `npm run extract_codex_skills` (run dist only).
+- [x] Print a friendly message when `dist/` is missing.
+- [x] Replace raw JSON logs with a terminal UX header + scan overview + session details.
+- [x] Add stage progress indicators (parsing, candidates, canonicalization, clustering).
+- [x] Show estimated token usage during canonicalization and suggested titles.
+- [x] Add output mode toggles (`--plain`, `--no-ui`, `--json`).

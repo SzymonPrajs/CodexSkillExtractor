@@ -12,6 +12,19 @@ export type ScanOptions = {
   ignorePaths?: string[];
 };
 
+export type ScanStats = {
+  totalFiles: number;
+  ignoredPath: number;
+  ignoredDate: number;
+  ignoredInvalidDate: number;
+  included: number;
+};
+
+export type ScanResult = {
+  manifest: Manifest;
+  stats: ScanStats;
+};
+
 function parseDateFromPath(filePath: string): string | null {
   const parts = filePath.split(path.sep);
   const idx = parts.findIndex((p) => p === "sessions");
@@ -37,40 +50,60 @@ function inferSessionId(filePath: string): string {
   return base.replace(/\.jsonl$/, "");
 }
 
-export async function scanSessions(opts: ScanOptions): Promise<Manifest> {
+export async function scanSessions(opts: ScanOptions): Promise<ScanResult> {
   const patterns = opts.years.map((year) =>
     path.join(opts.codexHome, "sessions", String(year), "*", "*", "rollout-*.jsonl")
   );
   const files = await glob(patterns, { onlyFiles: true });
   const entries: Record<string, ManifestEntry> = {};
   const now = new Date().toISOString();
+  const stats: ScanStats = {
+    totalFiles: files.length,
+    ignoredPath: 0,
+    ignoredDate: 0,
+    ignoredInvalidDate: 0,
+    included: 0
+  };
 
   for (const filePath of files) {
-    if (opts.ignorePaths?.some((p) => filePath.includes(p))) continue;
-    const stats = fs.statSync(filePath);
+    if (opts.ignorePaths?.some((p) => filePath.includes(p))) {
+      stats.ignoredPath += 1;
+      continue;
+    }
+    const fileStats = fs.statSync(filePath);
     const date = parseDateFromPath(filePath);
-    if (!date) continue;
-    if (!withinRange(date, opts.since, opts.until)) continue;
+    if (!date) {
+      stats.ignoredInvalidDate += 1;
+      continue;
+    }
+    if (!withinRange(date, opts.since, opts.until)) {
+      stats.ignoredDate += 1;
+      continue;
+    }
 
     const relPath = path.relative(opts.codexHome, filePath);
     const sessionId = inferSessionId(filePath);
-    const rolloutKey = sha1(`${filePath}:${stats.size}:${stats.mtimeMs}`);
+    const rolloutKey = sha1(`${filePath}:${fileStats.size}:${fileStats.mtimeMs}`);
 
     entries[filePath] = {
       rolloutKey,
       rolloutPath: filePath,
       relPath,
-      size: stats.size,
-      mtimeMs: stats.mtimeMs,
+      size: fileStats.size,
+      mtimeMs: fileStats.mtimeMs,
       date,
       sessionId
     };
+    stats.included += 1;
   }
 
   return {
-    schemaVersion: 1,
-    createdAt: now,
-    updatedAt: now,
-    entries
+    manifest: {
+      schemaVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+      entries
+    },
+    stats
   };
 }
