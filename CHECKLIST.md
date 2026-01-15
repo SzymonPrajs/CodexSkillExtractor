@@ -217,7 +217,7 @@ Use this as the “source of truth” for implementation progress.
   - [x] merge into existing (can be a later MVP if complex)
   - [x] skip
 - [x] Print clear post-install instructions (restart/reload Codex).
-- [ ] Optional: add Codex-assisted SKILL.md drafting mode that follows the built-in `skill-creator` rubric (separate model/effort from mining; generation only after user approval).
+- [x] Codex-assisted SKILL.md drafting mode follows the built-in `skill-creator` rubric (separate model/effort from mining; generation only after user approval).
 
 **Definition of done:** Selecting “generate skill” creates valid on-disk skills that Codex can load after restart.
 

@@ -18,7 +18,7 @@
 
    * **Codex skills**: saved as `SKILL.md` bundles under `.codex/skills/<skill-name>/` (repo-scoped) or `~/.codex/skills/<skill-name>/` (user-scoped).
    * **Codex custom prompts**: saved as Markdown files under `~/.codex/prompts/` (user-only, invoked explicitly as slash commands).
-6. Uses **Codex locally** via the official TypeScript **Codex SDK** to do the heavy summarization + skill drafting, using your existing Codex authentication and your chosen model (default `gpt-5.2` with **medium** reasoning effort).
+6. Uses **Codex locally** via the official TypeScript **Codex SDK** to do the heavy summarization + skill drafting, using your existing Codex authentication and **stage-specific model specs** (mining default `gpt-5.1-mini-medium`; reduce/generate/eval default `gpt-5.2-medium`).
 7. Implements **incremental caching** so reruns only process new/changed session logs.
 
 ---
@@ -108,18 +108,18 @@ Custom prompts:
 
 ### Model selection & reasoning effort knobs
 
-Codex CLI supports:
+CodexSkillExtractor uses **stage-specific model specs** of the form:
 
-* `--model` / `-m` global flag
-* config key `model_reasoning_effort = "medium"` etc (sample config).
-* Codex config lives at `~/.codex/config.toml`.
+`<model>-<reasoning>` (e.g. `gpt-5.2-medium`, `gpt-5.1-mini-medium`)
 
-CodexSkillExtractor will implement a model selector, defaulting to:
+Default stage specs:
 
-* model: `gpt-5.2` (non-`-codex`)
-* reasoning effort: `medium`
+* mining (map/refine): `gpt-5.1-mini-medium`
+* reduce (clustering): `gpt-5.2-medium`
+* generate (SKILL.md): `gpt-5.2-medium`
+* evaluation (optional): `gpt-5.2-medium`
 
-(And it will still allow `gpt-5.2-codex` or others if the user chooses.)
+These flags map directly to the Codex SDK `model` + `modelReasoningEffort`.
 
 ---
 
@@ -545,8 +545,10 @@ This should remain the **primary** path for typical usage, while other subcomman
 * `--codex-home <path>`: override `~/.codex`
 * `--years 2025,2026`: override the year filter
 * `--since YYYY-MM-DD` / `--until YYYY-MM-DD`: finer filters (optional feature)
-* `--model <name>`: model selector (default `gpt-5.2`)
-* `--reasoning-effort low|medium|high`: default `medium`
+* `--mine <model-effort>`: mining (map/refine), default `gpt-5.1-mini-medium`
+* `--reduce <model-effort>`: clustering, default `gpt-5.2-medium`
+* `--generate <model-effort>`: SKILL.md generation, default `gpt-5.2-medium`
+* `--evaluate-model <model-effort>`: evaluation model (when `--evaluate`), default `gpt-5.2-medium`
 * `--dry-run`: generate a report, don’t write skills
 * `--out <dir>`: write generated skill artifacts somewhere else first
 * `--install repo|user|none`: default interactive
@@ -629,7 +631,7 @@ Suggested now: “Repo bootstrapping checklist”, “API test harness setup”,
 **Header + branding**
 
 * Small ASCII/Unicode logo (one line), short tagline.
-* Show model, reasoning effort, engine, date range, codex home path (truncated).
+* Show stage-specific model specs (mine/reduce/generate), engine, date range, codex home path (truncated).
 * Use `boxen` or a custom border; color via `kleur`/`colorette` (fallback to plain).
 
 **Progress behavior**
@@ -1043,16 +1045,14 @@ Recommended default: use the official TypeScript **Codex SDK** (`@openai/codex-s
 
 ### 5.2 Model selection & reasoning defaults
 
-Implement a model selector in your CLI:
+Implement **stage-specific** model specs in your CLI:
 
-* default: `gpt-5.2`
-* reasoning effort: `medium` (mirrors config option `model_reasoning_effort`)
-* allow override via flags
+* `--mine <spec>` (map/refine), default `gpt-5.1-mini-medium`
+* `--reduce <spec>` (clustering), default `gpt-5.2-medium`
+* `--generate <spec>` (SKILL.md), default `gpt-5.2-medium`
+* `--evaluate-model <spec>` (evaluation), default `gpt-5.2-medium`
 
-You can pass model either through:
-
-* CLI global flag `--model`
-* and `--reasoning-effort low|medium|high`
+Each `<spec>` is `<model>-<reasoning>` (e.g. `gpt-5.2-medium`).
 
 ### 5.3 Map step: mine candidates from each `CorpusPacket`
 
@@ -1237,13 +1237,13 @@ CodexSkillExtractor should generate skills that:
 * avoid ambiguity
 * prefer instructions over scripts unless determinism is needed
 
-### 8.3b Skill-creator rubric (planned)
+### 8.3b Skill-creator rubric (implemented)
 
-For highest quality, add an optional Codex-assisted generation mode that follows the official **skill-creator** guidance:
+Use a Codex-assisted generation mode that follows the official **skill-creator** guidance:
 
-* load `~/.codex/skills/.system/skill-creator/SKILL.md` as a rubric (or vendor an equivalent rubric into this repo under `src/prompts/`)
-* use a **separate** model/effort for artifact drafting vs mining (e.g. mining: fast; generation: `gpt-5.2` with `high/xhigh`)
-* only generate `SKILL.md` after explicit user selection/approval in the review UI
+* load `~/.codex/skills/.system/skill-creator/SKILL.md` as a rubric
+* use a **separate** model/effort for artifact drafting vs mining (e.g. mining: `gpt-5.1-mini-medium`; generation: `gpt-5.2-medium` or higher)
+* generate `SKILL.md` only after explicit user selection/approval in the review UI
 
 ### 8.4 Provenance metadata (recommended)
 
@@ -1458,4 +1458,4 @@ If you want a crisp MVP sequence:
 * User-scoped skills: `~/.codex/skills/<skill-name>/SKILL.md`
 * Custom prompts: `~/.codex/prompts/<name>.md` (top-level only)
 * Codex SDK: `@openai/codex-sdk` (recommended integration)
-* CLI supports `--model` and `--reasoning-effort`
+* CLI supports `--mine`, `--reduce`, `--generate`, and `--evaluate-model` (each `<model>-<reasoning>`)
