@@ -5,5 +5,7 @@ Skill description: {{SKILL_DESCRIPTION}}
 
 User request: {{USER_REQUEST}}
 
-Would this skill be appropriate to trigger? Respond with a single word: yes or no.
-
+Respond with exactly one word: yes or no.
+- Lowercase only.
+- No punctuation.
+- No other text.

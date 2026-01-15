@@ -18,10 +18,22 @@ Skill specification:
 - Evidence:
 {{EVIDENCE}}
 
-Requirements:
-- Output ONLY the complete SKILL.md content.
-- Must include YAML front matter with name and description.
+Hard formatting requirements (must pass validation):
+- Output ONLY the complete SKILL.md content (no commentary).
+- MUST start with YAML front matter delimited by --- on its own lines.
+- Front matter MUST include single-line values for name and description.
+- Do NOT use YAML multiline styles (| or >).
+- Do NOT add any other front matter keys.
 - Do NOT wrap the output in a Markdown code fence (no ```).
-- Use concise, step-by-step instructions.
-- Keep it generic and transferable (no repo names, no paths, no usernames).
-- Do not include analysis or extra commentary.
+
+YAML front matter MUST be exactly:
+---
+name: {{SKILL_NAME}}
+description: {{SKILL_DESCRIPTION}}
+---
+
+Content requirements:
+- Keep it generic and transferable (no repo names, no absolute paths, no usernames, no internal identifiers).
+- Write concise, step-by-step instructions (numbered steps where helpful).
+- Include prechecks and “stop/ask” conditions when actions could be destructive or irreversible.
+- Do not mention evidence or the rubric; use them only to guide what you write.
