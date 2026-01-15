@@ -21,6 +21,7 @@ Skill specification:
 Requirements:
 - Output ONLY the complete SKILL.md content.
 - Must include YAML front matter with name and description.
+- Do NOT wrap the output in a Markdown code fence (no ```).
 - Use concise, step-by-step instructions.
 - Keep it generic and transferable (no repo names, no paths, no usernames).
 - Do not include analysis or extra commentary.

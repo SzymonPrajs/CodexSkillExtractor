@@ -1363,7 +1363,7 @@ async function reviewAndGenerateFromClusters(params: {
   let generatedPrompts = 0;
   let skippedOutputs = 0;
   const outputPaths = new Set<string>();
-  let skillEngine: Engine | null = null;
+  let generateEngine: Engine | null = null;
   let skillRubric: string | null = null;
 
   for (const decision of decisions) {
@@ -1389,9 +1389,9 @@ async function reviewAndGenerateFromClusters(params: {
         skippedOutputs += 1;
         continue;
       }
-      if (!skillEngine) {
+      if (!generateEngine) {
         const generateSpec = getModelSpec(params.options, "generate");
-        skillEngine = createEngine(params.options, generateSpec);
+        generateEngine = createEngine(params.options, generateSpec);
       }
       if (!skillRubric) {
         skillRubric = loadSkillCreatorRubric(params.codexHome);
@@ -1403,7 +1403,7 @@ async function reviewAndGenerateFromClusters(params: {
         description: decision.description,
         conflict,
         includeDirs: Boolean(params.options.includeAssetDirs),
-        engine: skillEngine,
+        engine: generateEngine,
         rubric: skillRubric
       });
       if (result.skipped) {
@@ -1425,12 +1425,17 @@ async function reviewAndGenerateFromClusters(params: {
         skippedOutputs += 1;
         continue;
       }
-      const result = generatePrompt({
+      if (!generateEngine) {
+        const generateSpec = getModelSpec(params.options, "generate");
+        generateEngine = createEngine(params.options, generateSpec);
+      }
+      const result = await generatePrompt({
         baseDir,
         cluster,
         name: decision.name,
         description: decision.description,
-        conflict
+        conflict,
+        engine: generateEngine
       });
       if (result.skipped) {
         params.reporter.warn(`Skipped prompt (exists): ${decision.name}`);

@@ -12,9 +12,10 @@ Your job:
 - Tool usage can be a strong signal (e.g. consistent terminal workflows). Apply-patch hunks are intentionally not present; do not depend on them.
 
 Skill vs prompt:
-- `skill`: should be auto-selected by Codex for matching future requests.
-- `prompt`: should be invoked explicitly (template-like instructions).
+- `skill`: a reusable workflow Codex should **implicitly** invoke when the description matches. Good for multi-step routines, tool usage, or shareable workflows.
+- `prompt`: a reusable template the user will **explicitly invoke** as a slash command. Good for repeatable instructions/checklists where explicit invocation is expected.
 - `skip`: anything too specific, too vague, or not procedural.
+- If it should be shareable or implicitly triggered, prefer `skill`. If it’s an explicit template/checklist, prefer `prompt`.
 
 Hard constraints (important):
 - `title`: **1–3 words**, as short as possible, no project names, no paths.
