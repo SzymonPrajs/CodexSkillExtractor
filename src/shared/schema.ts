@@ -120,6 +120,7 @@ export const SupportingSessionSchema = Type.Object({
 }, { additionalProperties: false });
 
 export const ContextRequestSchema = Type.Object({
+  requestId: Type.Optional(Type.String()),
   sessionId: Type.String(),
   request: Type.String()
 }, { additionalProperties: false });

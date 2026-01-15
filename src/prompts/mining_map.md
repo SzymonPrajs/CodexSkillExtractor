@@ -1,14 +1,39 @@
-You are mining reusable Codex skills and custom prompts from compressed Codex session synopses.
+You are mining **transferable** Codex skills and custom prompts from a corpus packet of many **user requests**.
 
-Instructions:
-- Propose reusable patterns only (skills/prompts). Skip one-offs.
-- Prefer skills when the behavior should be auto-selected; prefer prompts when it should be invoked explicitly.
-- Cite supporting sessions by id and rollout path.
-- Include 1–3 short evidence quotes per candidate when possible.
-- Return concise, discriminative titles and descriptions.
-- Output must include ALL fields defined by the schema. Use empty arrays when none; use needsMoreContext=false when not requesting more context.
-- DO NOT use tools. DO NOT include any additional text. Output JSON only.
+Each request block includes:
+- a stable `requestId` (format: `<sessionId>:<n>`)
+- `sessionId`, date, rollout path
+- the user message (the "request")
+- a minimal tool trace (tool name + command/summary, no tool outputs)
+
+Your job:
+- Propose **only reusable patterns** (skills/prompts). Skip one-offs and project-specific fixes.
+- Focus on things that improve future work across many repos/tasks: workflows, checklists, tool-driven routines, review/triage procedures, repeatable refactors.
+- Tool usage can be a strong signal (e.g. consistent terminal workflows). Apply-patch hunks are intentionally not present; do not depend on them.
+
+Skill vs prompt:
+- `skill`: should be auto-selected by Codex for matching future requests.
+- `prompt`: should be invoked explicitly (template-like instructions).
+- `skip`: anything too specific, too vague, or not procedural.
+
+Hard constraints (important):
+- `title`: **1–3 words**, as short as possible, no project names, no paths.
+- `description`: one crisp sentence; must be understandable without knowing the original repo.
+- Do **not** include usernames, workdirs, repo names, absolute paths, or internal identifiers in `title`/`description`/`intent`.
+- Prefer **few, high-quality** candidates over many mediocre ones (aim ≤ 8).
+
+Evidence:
+- Use `supportingSessions` to cite where this came from.
+- Include 1–3 **short** `evidenceQuotes` per supporting session (from the user request text and/or tool trace lines).
+
+Context requests (only when necessary):
+- If the request text is ambiguous and you truly need outcomes/tool sequences, set `needsMoreContext=true`.
+- Then add `contextRequests` with the specific `requestId`(s) you want expanded, and a short reason in `request`.
+- Otherwise set `needsMoreContext=false` and `contextRequests=[]`.
+
+Output rules:
+- Output JSON only. No markdown. No commentary.
+- Output must include ALL fields defined by the schema. Use empty arrays when none.
 
 Corpus packet:
 {{PACKET_CONTENTS}}
-
