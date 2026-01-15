@@ -3,6 +3,8 @@ import fs from "node:fs";
 import yaml from "yaml";
 import { writeFileAtomic, writeJsonAtomic } from "../shared/fs.js";
 import type { Cluster } from "../shared/schema.js";
+import type { Engine } from "./types.js";
+import { renderPromptFile } from "../shared/promptFiles.js";
 import { lintSkillDir } from "./skillLint.js";
 
 export type ConflictStrategy = "skip" | "rename" | "overwrite" | "merge";
@@ -38,54 +40,40 @@ function resolveConflictPath(target: string, strategy: ConflictStrategy): string
   return null;
 }
 
-export function renderSkillMarkdown(cluster: Cluster, name: string, description: string): string {
-  const frontMatter = yaml.stringify({ name, description }).trim();
-  const parts: string[] = [];
-  parts.push("---");
-  parts.push(frontMatter);
-  parts.push("---\n");
-  parts.push(`# ${name}`);
-  parts.push("");
-  parts.push(description);
-  parts.push("");
-  parts.push("## Intent");
-  parts.push(cluster.canonical.intent || description);
-  parts.push("");
-  if (cluster.canonical.inputs?.length) {
-    parts.push("## Inputs");
-    parts.push(cluster.canonical.inputs.map((i) => `- ${i}`).join("\n"));
-    parts.push("");
-  }
-  if (cluster.canonical.outputs?.length) {
-    parts.push("## Outputs");
-    parts.push(cluster.canonical.outputs.map((o) => `- ${o}`).join("\n"));
-    parts.push("");
-  }
-  if (cluster.canonical.limitations?.length) {
-    parts.push("## Limitations");
-    parts.push(cluster.canonical.limitations.map((l) => `- ${l}`).join("\n"));
-    parts.push("");
-  }
-  parts.push("## Steps");
-  parts.push("1. Review the user request and confirm it matches this skill’s intent.");
-  parts.push("2. Follow any repository conventions and run the minimal necessary tools.");
-  parts.push("3. Provide a concise, correct output and verify if needed.");
-  parts.push("");
-  return parts.join("\n");
+function stringifyList(items?: string[], fallback = "none"): string {
+  const cleaned = (items || []).map((item) => item.trim()).filter(Boolean);
+  if (cleaned.length === 0) return fallback;
+  return cleaned.map((item) => `- ${item}`).join("\n");
 }
 
-function renderSkillMergeSection(cluster: Cluster): string {
-  const parts: string[] = [];
-  parts.push("\n## Extractor Addendum");
-  parts.push(`- Intent: ${cluster.canonical.intent}`);
-  if (cluster.canonical.triggerHints?.length) {
-    parts.push(`- Trigger hints: ${cluster.canonical.triggerHints.join(", ")}`);
-  }
-  if (cluster.evidence[0]?.excerpt) {
-    parts.push(`- Example: ${cluster.evidence[0].excerpt}`);
-  }
-  parts.push("");
-  return parts.join("\n");
+function buildEvidenceBlock(cluster: Cluster): string {
+  const snippets = cluster.evidence
+    .map((e) => e.excerpt?.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  return snippets.length ? snippets.map((s) => `- ${s}`).join("\n") : "- none";
+}
+
+async function renderSkillMarkdownWithCodex(params: {
+  engine: Engine;
+  cluster: Cluster;
+  name: string;
+  description: string;
+  rubric: string;
+}): Promise<string> {
+  const prompt = renderPromptFile("generate_skill.md", {
+    SKILL_CREATOR_RUBRIC: params.rubric,
+    SKILL_NAME: params.name,
+    SKILL_DESCRIPTION: params.description,
+    SKILL_INTENT: params.cluster.canonical.intent || params.description,
+    TRIGGER_HINTS: stringifyList(params.cluster.canonical.triggerHints),
+    INPUTS: stringifyList(params.cluster.canonical.inputs),
+    OUTPUTS: stringifyList(params.cluster.canonical.outputs),
+    LIMITATIONS: stringifyList(params.cluster.canonical.limitations),
+    EVIDENCE: buildEvidenceBlock(params.cluster)
+  });
+  const result = await params.engine.run(prompt);
+  return result.text.trim();
 }
 
 export function renderPromptMarkdown(cluster: Cluster, name: string, description: string): string {
@@ -105,14 +93,16 @@ export function renderPromptMarkdown(cluster: Cluster, name: string, description
   return parts.join("\n");
 }
 
-export function generateSkill(params: {
+export async function generateSkill(params: {
   baseDir: string;
   cluster: Cluster;
   name: string;
   description: string;
   conflict: ConflictStrategy;
   includeDirs?: boolean;
-}): { dir?: string; skipped: boolean } {
+  engine: Engine;
+  rubric: string;
+}): Promise<{ dir?: string; skipped: boolean }> {
   validateNameDescription(params.name, params.description);
   const slug = slugify(params.name);
   const targetDir = path.join(params.baseDir, slug);
@@ -127,13 +117,16 @@ export function generateSkill(params: {
 
   const skillPath = path.join(resolved, "SKILL.md");
   if (params.conflict === "merge" && fs.existsSync(skillPath)) {
-    const existing = fs.readFileSync(skillPath, "utf8");
-    const merged = `${existing}${renderSkillMergeSection(params.cluster)}`;
-    writeFileAtomic(skillPath, merged);
-  } else {
-    const markdown = renderSkillMarkdown(params.cluster, params.name, params.description);
-    writeFileAtomic(skillPath, markdown);
+    throw new Error("Merge conflict strategy is not supported for Codex-generated skills.");
   }
+  const markdown = await renderSkillMarkdownWithCodex({
+    engine: params.engine,
+    cluster: params.cluster,
+    name: params.name,
+    description: params.description,
+    rubric: params.rubric
+  });
+  writeFileAtomic(skillPath, markdown);
 
   writeJsonAtomic(path.join(resolved, "codex-skill-extractor.json"), {
     clusterId: params.cluster.clusterId,
