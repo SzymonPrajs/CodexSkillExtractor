@@ -75,7 +75,7 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
         ? [{ name: "Previously selected", value: "__selected__", disabled: true } as any]
         : []),
       ...selectedClusters.map((c) => ({
-        name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
+        name: `[${c.recommendedOutput}] ${c.canonical.title} (${c.stats.sessionCount} sessions)`,
         description: truncate(c.canonical.description, 88),
         value: c.clusterId,
         checked: true
@@ -84,7 +84,7 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
         ? [{ name: "Other clusters", value: "__other__", disabled: true } as any]
         : []),
       ...remainingClusters.map((c) => ({
-        name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
+        name: `[${c.recommendedOutput}] ${c.canonical.title} (${c.stats.sessionCount} sessions)`,
         description: truncate(c.canonical.description, 88),
         value: c.clusterId
       }))
@@ -102,6 +102,16 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
     if (!cluster) continue;
 
     const similar = context.similarSkills?.[cluster.clusterId] || [];
+    let outputType: "skill" | "prompt" | "skip" =
+      cluster.recommendedOutput === "skip"
+        ? "skip"
+        : cluster.recommendedOutput === "prompt"
+          ? "prompt"
+          : "skill";
+    let name = cluster.canonical.title;
+    let description = cluster.canonical.description;
+    let refineNote: string | undefined;
+    let mergeInto: string | undefined;
 
     while (true) {
       // Detail view
@@ -112,6 +122,30 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
       if (cluster.evidence[0]) {
         console.log(`Evidence: ${cluster.evidence[0].excerpt}`);
       }
+      const suggestion = cluster.recommendedOutput;
+      if (suggestion === "skill") {
+        console.log("Suggested output: Skill (auto-triggered, reusable workflow).");
+      } else if (suggestion === "prompt") {
+        console.log("Suggested output: Prompt (explicit slash command, reusable template).");
+      } else {
+        console.log("Suggested output: Skip (likely one-off or project-specific).");
+      }
+      if (mergeInto) {
+        const mergeTarget = clusters.find((c) => c.clusterId === mergeInto);
+        console.log(`Pending merge: ${mergeTarget ? mergeTarget.canonical.title : mergeInto}`);
+      } else {
+        const overrideLabel = outputType === cluster.recommendedOutput ? "suggested" : "override";
+        console.log(`Selected output: ${outputType} (${overrideLabel})`);
+      }
+      if (name !== cluster.canonical.title) {
+        console.log(`Name override: ${name}`);
+      }
+      if (description !== cluster.canonical.description) {
+        console.log(`Description override: ${truncate(description, 120)}`);
+      }
+      if (refineNote) {
+        console.log(`Refine note: ${truncate(refineNote, 120)}`);
+      }
       if (similar.length) {
         console.log("Similar skills:");
         for (const skill of similar.slice(0, 3)) {
@@ -121,17 +155,22 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
       }
       console.log("---\n");
 
-      const recommendedLabel = cluster.recommendedOutput === "skip"
-        ? "Skip (recommended)"
-        : `Generate as suggested (${cluster.recommendedOutput})`;
+      const acceptLabel = mergeInto
+        ? "Accept pending merge"
+        : outputType === "skip"
+          ? "Accept (skip)"
+          : outputType === cluster.recommendedOutput &&
+              name === cluster.canonical.title &&
+              description === cluster.canonical.description &&
+              !refineNote
+            ? `Accept suggested output (${outputType})`
+            : `Accept current selection (${outputType})`;
 
-      const action = await promptWithEscCancel(select<"accept" | "change-output" | "refine" | "merge" | "skip" | "cancel">({
+      const action = await promptWithEscCancel(select<"accept" | "edit" | "skip" | "cancel">({
         message: `Decision for: ${cluster.canonical.title}`,
         choices: [
-          { name: recommendedLabel, value: "accept" },
-          { name: "Generate but change output type", value: "change-output" },
-          { name: "Generate but refine name/description", value: "refine" },
-          { name: "Merge into another cluster", value: "merge" },
+          { name: acceptLabel, value: "accept" },
+          { name: "Edit (make changes)", value: "edit" },
           { name: "Skip this cluster", value: "skip" },
           { name: "Cancel review", value: "cancel" }
         ],
@@ -139,32 +178,7 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
       }));
       if (action == null || action === "cancel") return null;
 
-      if (action === "merge") {
-        const choices = clusters
-          .filter((c) => c.clusterId !== cluster.clusterId)
-          .map((c) => ({
-            name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
-            value: c.clusterId
-          }));
-        choices.unshift({ name: "Cancel merge (go back)", value: "" });
-        const mergeTarget = await promptWithEscCancel(select<string>({
-          message: "Merge into which cluster?",
-          choices
-        }));
-        if (mergeTarget == null) return null;
-        if (!mergeTarget) continue;
-        decisions.push({
-          clusterId: cluster.clusterId,
-          outputType: "skip",
-          name: cluster.canonical.title,
-          description: cluster.canonical.description,
-          install: "none",
-          mergeInto: mergeTarget
-        });
-        break;
-      }
-
-      if (action === "skip" || (action === "accept" && cluster.recommendedOutput === "skip")) {
+      if (action === "skip") {
         decisions.push({
           clusterId: cluster.clusterId,
           outputType: "skip",
@@ -175,66 +189,122 @@ export async function runInteractiveSelectionWithContext(context: SelectionConte
         break;
       }
 
-      let outputType: "skill" | "prompt" = cluster.recommendedOutput === "prompt" ? "prompt" : "skill";
-      if (action === "change-output") {
-        const selectedOutput = await promptWithEscCancel(select<"skill" | "prompt" | "skip">({
-          message: `Output type for: ${cluster.canonical.title}`,
-          choices: [
-            { name: "Skill", value: "skill" },
-            { name: "Prompt", value: "prompt" },
-            { name: "Skip", value: "skip" }
-          ],
-          default: cluster.recommendedOutput
+      if (action === "edit") {
+        const editChoices: Array<{ name: string; value: string }> = [
+          { name: "Change output type", value: "output" },
+          { name: "Refine name/description", value: "refine" },
+          { name: "Merge into another cluster", value: "merge" }
+        ];
+        if (mergeInto) editChoices.push({ name: "Clear pending merge", value: "clear-merge" });
+        editChoices.push({ name: "Back", value: "back" });
+        const editAction = await promptWithEscCancel(select<string>({
+          message: "Edit options:",
+          choices: editChoices
         }));
-        if (selectedOutput == null) return null;
-        if (selectedOutput === "skip") {
+        if (editAction == null) return null;
+        if (editAction === "back") continue;
+        if (editAction === "output") {
+          const selectedOutput = await promptWithEscCancel(select<"skill" | "prompt" | "skip">({
+            message: `Output type for: ${cluster.canonical.title}`,
+            choices: [
+              { name: "Skill", value: "skill" },
+              { name: "Prompt", value: "prompt" },
+              { name: "Skip", value: "skip" }
+            ],
+            default: outputType
+          }));
+          if (selectedOutput == null) return null;
+          outputType = selectedOutput;
+          if (selectedOutput !== "skip") mergeInto = undefined;
+          continue;
+        }
+        if (editAction === "refine") {
+          const mode = await promptWithEscCancel(select<"use" | "instruction" | "manual">({
+            message: "Name/description:",
+            choices: [
+              { name: "Use suggested", value: "use" },
+              { name: "Refine with instruction (LLM)", value: "instruction" },
+              { name: "Edit manually", value: "manual" }
+            ],
+            default: "instruction"
+          }));
+          if (mode == null) return null;
+          if (mode === "use") {
+            name = cluster.canonical.title;
+            description = cluster.canonical.description;
+            refineNote = undefined;
+          } else if (mode === "instruction") {
+            const note = await promptWithEscCancel(input({
+              message: "Refinement instruction (e.g., “keep generic; avoid project names”):",
+              default: ""
+            }));
+            if (note == null) return null;
+            refineNote = note.trim() || undefined;
+            name = cluster.canonical.title;
+            description = cluster.canonical.description;
+          } else if (mode === "manual") {
+            const nextName = await promptWithEscCancel(input({
+              message: "Name:",
+              default: name
+            }));
+            if (nextName == null) return null;
+            const nextDesc = await promptWithEscCancel(input({
+              message: "Description:",
+              default: description
+            }));
+            if (nextDesc == null) return null;
+            name = nextName;
+            description = nextDesc;
+            refineNote = undefined;
+          }
+          continue;
+        }
+        if (editAction === "merge") {
+          const choices = clusters
+            .filter((c) => c.clusterId !== cluster.clusterId)
+            .map((c) => ({
+              name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
+              value: c.clusterId
+            }));
+          choices.unshift({ name: "Cancel merge (go back)", value: "" });
+          const mergeTarget = await promptWithEscCancel(select<string>({
+            message: "Merge into which cluster?",
+            choices
+          }));
+          if (mergeTarget == null) return null;
+          if (!mergeTarget) continue;
+          mergeInto = mergeTarget;
+          outputType = "skip";
+          continue;
+        }
+        if (editAction === "clear-merge") {
+          mergeInto = undefined;
+          continue;
+        }
+        continue;
+      }
+
+      if (action === "accept") {
+        if (mergeInto) {
           decisions.push({
             clusterId: cluster.clusterId,
             outputType: "skip",
-            name: cluster.canonical.title,
-            description: cluster.canonical.description,
-            install: "none"
+            name,
+            description,
+            install: "none",
+            mergeInto
           });
           break;
         }
-        outputType = selectedOutput;
-      }
-
-      let name = cluster.canonical.title;
-      let description = cluster.canonical.description;
-      let refineNote: string | undefined;
-
-      if (action === "refine" || action === "change-output") {
-        const mode = await promptWithEscCancel(select<"use" | "instruction" | "manual">({
-          message: "Name/description:",
-          choices: [
-            { name: "Use suggested", value: "use" },
-            { name: "Refine with instruction (LLM)", value: "instruction" },
-            { name: "Edit manually", value: "manual" }
-          ],
-          default: action === "refine" ? "instruction" : "use"
-        }));
-        if (mode == null) return null;
-        if (mode === "instruction") {
-          const note = await promptWithEscCancel(input({
-            message: "Refinement instruction (e.g., “keep generic; avoid project names”):",
-            default: ""
-          }));
-          if (note == null) return null;
-          refineNote = note.trim() || undefined;
-        } else if (mode === "manual") {
-          const nextName = await promptWithEscCancel(input({
-            message: "Name:",
-            default: cluster.canonical.title
-          }));
-          if (nextName == null) return null;
-          const nextDesc = await promptWithEscCancel(input({
-            message: "Description:",
-            default: cluster.canonical.description
-          }));
-          if (nextDesc == null) return null;
-          name = nextName;
-          description = nextDesc;
+        if (outputType === "skip") {
+          decisions.push({
+            clusterId: cluster.clusterId,
+            outputType: "skip",
+            name,
+            description,
+            install: "none"
+          });
+          break;
         }
       }
 
