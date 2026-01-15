@@ -64,6 +64,17 @@ export const SessionSynopsisSchema = Type.Object({
   date: Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
   rolloutPath: Type.String(),
   workingDirectory: Type.Optional(Type.String()),
+  requests: Type.Optional(Type.Array(Type.Object({
+    requestId: Type.String(),
+    user: Type.String(),
+    assistantOutcome: Type.Optional(Type.String()),
+    toolCalls: Type.Optional(Type.Array(Type.Object({
+      tool: Type.String(),
+      command: Type.Optional(Type.String()),
+      summary: Type.String()
+    }, { additionalProperties: false }))),
+    redactions: Type.Optional(Type.Array(Type.String()))
+  }, { additionalProperties: false }), { minItems: 1 })),
   userInputs: Type.Array(Type.String()),
   finalOutcome: Type.Optional(Type.String()),
   counts: Type.Optional(Type.Object({

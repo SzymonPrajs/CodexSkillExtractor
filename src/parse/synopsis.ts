@@ -1,4 +1,5 @@
 import type { SessionDigest, SessionSynopsis } from "../shared/schema.js";
+import { sanitizeToolTrace, shouldIncludeToolTrace } from "./toolTrace.js";
 
 export type SynopsisMode = "outcomes-only" | "balanced";
 
@@ -6,16 +7,27 @@ export type BuildSynopsisOptions = {
   mode: SynopsisMode;
 };
 
-const MAX_USER_INPUTS = 20;
-const MAX_USER_CHARS = 24_000;
 const MAX_OUTCOME_CHARS = 16_000;
 
 type RedactionKind =
   | "env_boilerplate"
+  | "agents_instructions"
   | "patch_hunks"
   | "tool_output_blobs"
   | "large_code_blocks"
   | "pino_logs";
+
+function stripAgentsInstructions(text: string): { text: string; redacted: boolean } {
+  let next = text;
+  const before = next;
+  // Remove Codex CLI harness boilerplate commonly pasted into the first user message.
+  next = next.replace(/#\s*AGENTS\.md instructions[\s\S]*?<\/INSTRUCTIONS>\s*/gi, "").trim();
+  // Some sessions may omit the closing tag; in that case, drop the whole message.
+  if (/#\s*AGENTS\.md instructions/i.test(next) && !/<\/INSTRUCTIONS>/i.test(next)) {
+    next = next.replace(/#\s*AGENTS\.md instructions[\s\S]*$/gi, "").trim();
+  }
+  return { text: next, redacted: next !== before };
+}
 
 function stripEnvironmentContext(text: string): { text: string; redacted: boolean } {
   let next = text;
@@ -93,6 +105,10 @@ function applyNoiseFilters(text: string): { text: string; redactions: RedactionK
   let next = text;
   const redactions: RedactionKind[] = [];
 
+  const agents = stripAgentsInstructions(next);
+  if (agents.redacted) redactions.push("agents_instructions");
+  next = agents.text;
+
   const env = stripEnvironmentContext(next);
   if (env.redacted) redactions.push("env_boilerplate");
   next = env.text;
@@ -135,6 +151,8 @@ function truncateByChars(items: string[], maxChars: number): string[] {
   return out;
 }
 
+type SynopsisToolCall = NonNullable<NonNullable<SessionSynopsis["requests"]>[number]["toolCalls"]>[number];
+
 function pickFinalOutcome(digest: SessionDigest): string | undefined {
   for (let i = digest.items.length - 1; i >= 0; i -= 1) {
     const item = digest.items[i];
@@ -150,24 +168,68 @@ function pickFinalOutcome(digest: SessionDigest): string | undefined {
 }
 
 export function buildSynopsisFromDigest(digest: SessionDigest, options: BuildSynopsisOptions): SessionSynopsis {
-  const rawUserInputs = digest.items
-    .filter((i) => i.kind === "user_prompt")
-    .map((i) => i.text)
-    .slice(0, MAX_USER_INPUTS);
+  const requests: NonNullable<SessionSynopsis["requests"]> = [];
+  let requestIndex = 0;
+  let current: (NonNullable<SessionSynopsis["requests"]>[number] & { _redactions: Set<RedactionKind> }) | null = null;
 
-  const userFiltered = rawUserInputs.map((text) => applyNoiseFilters(text));
-  const userInputs = truncateByChars(userFiltered.map((u) => u.text), MAX_USER_CHARS);
+  const pushCurrent = () => {
+    if (!current) return;
+    if (!current.user.trim()) return;
+    const { _redactions, ...rest } = current;
+    const redactions = Array.from(_redactions);
+    requests.push(redactions.length ? { ...rest, redactions } : rest);
+  };
+
+  for (const item of digest.items) {
+    if (item.kind === "user_prompt") {
+      pushCurrent();
+      requestIndex += 1;
+      const filtered = applyNoiseFilters(item.text);
+      current = {
+        requestId: `${digest.sessionId}:${requestIndex}`,
+        user: filtered.text,
+        toolCalls: [],
+        assistantOutcome: undefined,
+        _redactions: new Set(filtered.redactions)
+      };
+      continue;
+    }
+
+    if (!current) continue;
+
+    if (item.kind === "tool_call") {
+      if (!shouldIncludeToolTrace(item.tool)) continue;
+      const toolCall: SynopsisToolCall = {
+        tool: item.tool,
+        command: item.command,
+        summary: item.summary
+      };
+      const sanitized = sanitizeToolTrace(toolCall, { workdir: digest.workingDirectory });
+      current.toolCalls = [...(current.toolCalls || []), sanitized].slice(0, 50);
+      continue;
+    }
+
+    if (item.kind === "assistant_summary" || item.kind === "assistant_plan") {
+      const filtered = applyNoiseFilters(item.text);
+      if (filtered.redactions.length) {
+        for (const r of filtered.redactions) current._redactions.add(r);
+      }
+      const next = filtered.text.trim();
+      if (next) current.assistantOutcome = truncateByChars([next], MAX_OUTCOME_CHARS)[0];
+    }
+  }
+
+  pushCurrent();
 
   const outcomeText = pickFinalOutcome(digest);
   const outcomeFiltered = outcomeText ? applyNoiseFilters(outcomeText) : null;
-  const finalOutcome = outcomeFiltered?.text
-    ? truncateByChars([outcomeFiltered.text], MAX_OUTCOME_CHARS)[0]
-    : undefined;
+  const finalOutcome = outcomeFiltered?.text ? truncateByChars([outcomeFiltered.text], MAX_OUTCOME_CHARS)[0] : undefined;
 
-  const redactions = [
-    ...userFiltered.flatMap((u) => u.redactions),
+  const userInputs = requests.map((r) => r.user);
+  const redactions = Array.from(new Set([
+    ...requests.flatMap((r) => r.redactions || []),
     ...(outcomeFiltered?.redactions || [])
-  ];
+  ]));
 
   const synopsis: SessionSynopsis = {
     schemaVersion: 1,
@@ -176,7 +238,8 @@ export function buildSynopsisFromDigest(digest: SessionDigest, options: BuildSyn
     date: digest.date,
     rolloutPath: digest.rolloutPath,
     workingDirectory: digest.workingDirectory,
-    userInputs
+    requests: requests.length ? requests : undefined,
+    userInputs: userInputs.length ? userInputs : []
   };
 
   if (finalOutcome) synopsis.finalOutcome = finalOutcome;
@@ -196,7 +259,7 @@ export function buildSynopsisFromDigest(digest: SessionDigest, options: BuildSyn
     };
   }
 
-  if (redactions.length) synopsis.redactions = Array.from(new Set(redactions));
+  if (redactions.length) synopsis.redactions = redactions;
 
   return synopsis;
 }
