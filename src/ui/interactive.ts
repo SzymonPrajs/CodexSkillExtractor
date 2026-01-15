@@ -13,6 +13,16 @@ export type ClusterDecision = {
 
 type CancelablePrompt<T> = Promise<T> & { cancel: () => void };
 
+function oneLine(text: string): string {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+function truncate(text: string, max: number): string {
+  const next = oneLine(text);
+  if (next.length <= max) return next;
+  return `${next.slice(0, Math.max(0, max - 1))}…`;
+}
+
 async function promptWithEscCancel<T>(prompt: CancelablePrompt<T>): Promise<T | null> {
   const onKeypress = (_: string, key: any) => {
     if (key?.name === "escape") prompt.cancel();
@@ -38,6 +48,7 @@ export async function runInteractiveSelection(clusters: Cluster[]): Promise<Clus
     instructions: "↑↓ navigate • space select • a all • i invert • esc cancel • ⏎ submit",
     choices: clusters.map((c) => ({
       name: `${c.canonical.title} (${c.stats.sessionCount} sessions)`,
+      description: truncate(c.canonical.description, 88),
       value: c.clusterId
     }))
   }));
