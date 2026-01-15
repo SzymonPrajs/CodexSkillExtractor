@@ -108,6 +108,9 @@ Use this as the “source of truth” for implementation progress.
 
 - [x] Build `SessionSynopsis` from each `SessionDigest`:
   - [x] keep user inputs
+  - [x] split sessions into request-level `requests[]` (one per user message) with stable `requestId`s (no “first N prompts” policy)
+  - [x] keep per-request assistant outcomes as follow-up context (not primary mining input)
+  - [x] keep a minimal per-request tool trace (filtered/sanitized; outputs stripped; `apply_patch` excluded by default; filter editable in code)
   - [x] keep final assistant outcome (last message/summary)
   - [x] include lightweight counts (turns, tool calls, images) when present
   - [x] include token totals when present
@@ -125,14 +128,18 @@ Use this as the “source of truth” for implementation progress.
 ## MVP-5 — Corpus packets + Codex mining (map) → `Candidate`
 
 - [x] Packetize synopses into a small number of `CorpusPacket`s sized for context.
+- [x] Packetize at the request level (`## Request <requestId>`), omitting workdir/repo identity and omitting outcomes by default.
 - [x] Persist packet contents + metadata on disk and reuse on reruns (index + options hash).
 - [x] Use Codex SDK only (`@openai/codex-sdk`) with structured output (`json_schema`).
 - [x] Externalize prompts to files under `src/prompts/` and copy into `dist/` on build.
+- [x] Mining prompts enforce transferability + short titles (1–3 words), and use `requestId` in `contextRequests` for deep dives.
 - [x] Mine candidates per packet (map step) and cache per-packet results:
   - [x] candidate classification (`skill|prompt|skip`)
   - [x] title/description/intent/trigger hints
   - [x] supporting sessions + evidence quotes
-- [x] Implement optional deep-dive refinement for candidates that request more context (bounded).
+- [x] Mining cache invalidates on prompt/model changes (options hash includes prompt file hashes), so reruns don’t require `--reset-cache` for prompt edits.
+- [x] Implement deep-dive refinement using bounded excerpts around the specific `requestId` (previous user + previous outcome, user message, tools, assistant outcome), not a session tail.
+- [ ] Add an in-repo “good vs bad” examples + rubric file and iterate mining prompts (`mining_map/refine/reduce`) against it.
 - [x] Persist `Candidate` objects and a mining index including LLM usage.
 
 **Definition of done:** Default run mines candidates with O(packets) model calls, producing a stable cached candidate set.
@@ -142,11 +149,12 @@ Use this as the “source of truth” for implementation progress.
 ## MVP-6 — Codex reduce step → `Cluster`
 
 - [x] Consolidate candidates into clusters via a single reduce call (structured output).
+- [x] Reduce prompt enforces short canonical titles (1–3 words) and crisp 1-sentence descriptions; project-specific clusters are marked `skip`.
 - [x] Materialize `Cluster` objects:
   - [x] canonical summary fields
   - [x] member candidate IDs
   - [x] evidence excerpts + stats
-- [x] Persist clusters + clusters index in cache.
+- [x] Cluster cache invalidates on prompt/model changes (options hash), so reruns don’t require `--reset-cache` for prompt edits.
 - [x] Support merging clusters in the interactive UI.
 
 **Definition of done:** Clusters are coherent, deduped, and ready for interactive review.
@@ -160,6 +168,7 @@ Use this as the “source of truth” for implementation progress.
 - [x] Implement interactive flow:
   - [x] scan summary screen (counts + new/changed)
   - [x] cluster list with filtering/search
+  - [x] cluster list shows a short description per cluster and supports `esc` to cancel/quit review cleanly
   - [x] per-cluster detail view (evidence + canonical intent + signals)
 - [x] Implement per-cluster decisions:
   - [x] generate skill
@@ -208,6 +217,7 @@ Use this as the “source of truth” for implementation progress.
   - [x] merge into existing (can be a later MVP if complex)
   - [x] skip
 - [x] Print clear post-install instructions (restart/reload Codex).
+- [ ] Optional: add Codex-assisted SKILL.md drafting mode that follows the built-in `skill-creator` rubric (separate model/effort from mining; generation only after user approval).
 
 **Definition of done:** Selecting “generate skill” creates valid on-disk skills that Codex can load after restart.
 

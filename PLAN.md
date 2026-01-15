@@ -12,7 +12,7 @@
 
 1. **Scans Codex session logs** stored locally under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (restricted to 2025 & 2026 by default).
 2. **Builds a lightweight “index”** of what happened in each session (prompts + outcome summaries as the chat progresses), without reading every token.
-3. **Finds candidate reusable behaviors** (skills and/or prompts) primarily via **Codex** over a **compressed “synopsis” corpus** (user inputs + final outcomes), using heuristics only to **strip obvious noise** (tool output blobs, patch hunks, boilerplate env dumps, etc.).
+3. **Finds candidate reusable behaviors** (skills and/or prompts) primarily via **Codex** over a **compressed request corpus** (each **user message** treated as a separate request, plus a **minimal tool trace**), using heuristics only to **strip obvious noise** (tool output blobs, patch hunks, boilerplate env dumps, etc.). Assistant outcomes are used only as **follow-up context** after candidates are narrowed.
 4. **Clusters similar candidates** so you don’t get 50 near-duplicate skills.
 5. Provides an **interactive terminal flow** where you select what to generate:
 
@@ -139,7 +139,7 @@ CodexSkillExtractor will implement a model selector, defaulting to:
    * produces two derived views:
 
      * **SessionDigest** (thin but structured; can include tool call metadata and token stats)
-     * **SessionSynopsis** (aggressively compressed: user inputs + final outcomes; minimal/no tool detail)
+     * **SessionSynopsis** (aggressively compressed into per-message **requests**: each user message + optional minimal tool trace; assistant outcomes stored for follow-up context)
 
 3. **Corpus Builder (filters + packing)**
 
@@ -297,6 +297,34 @@ These are the core **intermediate objects** persisted between stages (as standal
     "date": { "type": "string", "pattern": "^\\\\d{4}-\\\\d{2}-\\\\d{2}$" },
     "rolloutPath": { "type": "string", "minLength": 1 },
     "workingDirectory": { "type": "string" },
+    "requests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "user"],
+        "properties": {
+          "requestId": { "type": "string" },
+          "user": { "type": "string" },
+          "assistantOutcome": { "type": "string" },
+          "toolCalls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tool", "summary"],
+              "properties": {
+                "tool": { "type": "string" },
+                "command": { "type": "string" },
+                "summary": { "type": "string" }
+              }
+            }
+          },
+          "redactions": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
     "userInputs": { "type": "array", "items": { "type": "string" } },
     "finalOutcome": { "type": "string" },
     "counts": {
@@ -865,8 +893,11 @@ This is the main representation fed to Codex for “candidate mining”. It shou
 
 Design goals:
 
-* keep the *user intent* and the *final outcome* (what actually worked)
-* keep enough metadata to help Codex detect reusability (repo/workdir, high-level tool usage counts, token totals)
+* treat **each user message** as a separate *request* (do not take only the “first N”)
+* keep the *user intent* as the primary mining signal
+* keep a **minimal tool trace** when it helps explain a workflow (e.g., terminal command patterns), but **never** include raw tool outputs
+* keep assistant outcomes as **follow-up context** (used in refinement/generation after narrowing candidates), not as the primary mining input
+* avoid leaking workdirs/repo identity into the mining corpus
 * remove/replace blobs: tool outputs, patch hunks, boilerplate env dumps, long code blocks
 
 ```ts
@@ -878,8 +909,20 @@ type SessionSynopsis = {
   rolloutPath: string;
   workingDirectory?: string;
 
-  userInputs: string[]; // usually 1..N, but truncated by policy
-  finalOutcome?: string; // assistant final message OR explicit summary event (if present)
+  // Request-centric mining input (primary signal).
+  requests?: Array<{
+    requestId: string; // `${sessionId}:${n}`
+    user: string;
+    assistantOutcome?: string; // stored for follow-up context (not required in packets)
+    toolCalls?: Array<{ tool: string; command?: string; summary: string }>; // filtered/sanitized, no outputs
+    redactions?: string[];
+  }>;
+
+  // Convenience: flattened requests (== requests[].user)
+  userInputs: string[];
+
+  // Session-level outcome (kept for later use; not primary mining input).
+  finalOutcome?: string;
 
   counts?: {
     turns?: number;
@@ -937,9 +980,10 @@ This stage prepares a high-signal “corpus” that Codex can mine efficiently. 
 
 **Keep (high-signal):**
 
-* user inputs (intent + constraints + “do it like this” corrections)
-* final outcomes (assistant final message, or explicit summary events if present)
-* light metadata: workdir/repo hint, turn/tool/image counts, token totals when available
+* user inputs (intent + constraints + “do it like this” corrections) — treat **each user message** as its own request
+* minimal tool trace when it explains a workflow (e.g., terminal command patterns), with **outputs stripped**
+* assistant outcomes/summaries as **follow-up context** (used after narrowing candidates)
+* light metadata: turn/tool/image counts, token totals when available (do not leak repo/workdir into mining packets)
 
 **Drop/Compress (low-signal noise):**
 
@@ -954,8 +998,11 @@ This policy should be configurable and reported to the user at runtime (“filte
 
 From each `SessionDigest` (or directly from JSONL), produce a `SessionSynopsis`:
 
-* `userInputs`: keep all user messages, but cap by max chars/messages (configurable)
-* `finalOutcome`: prefer last assistant message; else latest summary event; else empty
+* split the session into `requests[]`, one per user message (`requestId = <sessionId>:<n>`)
+* `requests[].user`: keep all user messages (no “first N” policy), applying noise filters and per-message truncation where needed
+* `requests[].toolCalls`: keep **filtered/sanitized** tool calls that help explain workflows (outputs removed; exclude noisy tools like `apply_patch` by default)
+* `requests[].assistantOutcome`: keep the most relevant assistant outcome for that request as follow-up context (used later, not primary mining input)
+* `finalOutcome`: session-level last assistant outcome (kept for later use; not required in mining packets)
 * keep token totals and message/tool/image counts when present
 * record what was removed in `redactions[]` for transparency
 
@@ -967,20 +1014,22 @@ Batch many synopses into a small number of `CorpusPacket`s sized to fit the mode
 
 Recommended packet format: Markdown with clear separators:
 
-* each session block starts with `## Session <id> (<date>)`
-* include compact metadata (workdir, token totals, tool counts, images)
-* then `### User` and `### Outcome`
+* each request block starts with `## Request <requestId>`
+* include compact metadata (sessionId/date/rollout) and a minimal tool trace (no outputs)
+* include `### User request` (the user message)
+* do **not** include workdir/repo paths in packets (avoid biasing the model toward project-specific suggestions)
+* assistant outcomes are loaded only for deep-dive/refinement when needed
 
 Persist packets and their hashes so you only re-mine packets that changed.
 
-### 4.4 Open questions / decisions to confirm
+### 4.4 Defaults (current)
 
-1. **“Outcome” definition:** should `finalOutcome` be strictly the last assistant message, or prefer explicit “summary” events when present (and fall back to last assistant message otherwise)?
-2. **Tool visibility:** do we want to drop tool calls entirely, or keep a minimal per-session “tool trace” (tool name + command, no outputs) as metadata so Codex can still discover workflow skills?
-3. **Patch handling:** for `apply_patch`, do we keep only touched file paths, or also include a 1–2 line natural-language patch summary?
-4. **Mid-session assistant text:** should synopses include only final outcomes, or also include a small number of intermediate assistant summaries/plans when present?
-5. **Packet format:** Markdown (human-readable, easy to cite) vs JSON (easier to validate). Default recommendation: Markdown with rigid delimiters.
-6. **Scale target:** do you want one “big packet” up to the model limit, or multiple medium packets (safer reruns, easier caching)?
+1. **Outcome definition:** store per-request `assistantOutcome` and session-level `finalOutcome`, but do not include outcomes in mining packets by default (use only for deep-dive/refinement/generation).
+2. **Tool visibility:** keep a minimal **per-request** tool trace (tool name + command/summary, no outputs), controlled by an editable filter list in code.
+3. **Patch handling:** omit `apply_patch` calls from the mining tool trace by default; patch hunks are compacted elsewhere into file-touch summaries.
+4. **Mid-session assistant text:** store it as `assistantOutcome` per request (follow-up context), not as the primary mining input.
+5. **Packet format:** Markdown by default (readable + citeable); JSON optional.
+6. **Scale target:** multiple medium packets (default ~50K token target) for stability and caching.
 
 ---
 
@@ -1011,7 +1060,7 @@ Instead of “one candidate → one Codex call”, do “one packet → one Code
 
 For each packet, call Codex with a prompt like:
 
-* “Given these session synopses, propose reusable Codex skills and/or custom prompts.”
+* “Given these user requests (each user message treated as a separate request, plus minimal tool traces), propose reusable Codex skills and/or custom prompts.”
 * “Return **structured JSON** candidates with: classification, name, description, intent, trigger hints, and supporting sessionIds.”
 * “For each candidate, cite 1–5 supporting sessions and include short evidence quotes.”
 * “Also return sessions to ignore (one-offs) with a short reason.”
@@ -1044,18 +1093,27 @@ type Candidate = {
   // If Codex needs more detail than the synopsis provides.
   needsMoreContext?: boolean;
   contextRequests?: Array<{
+    requestId?: string; // `${sessionId}:${n}` (preferred: point to the exact user request)
     sessionId: string;
-    request: string; // e.g., "show the final patch summary" / "include tool command list"
+    request: string; // why you need more context (e.g., "show assistant outcome and tool sequence for this request")
   }>;
 };
 ```
+
+### 5.4b Prompt engineering iteration (planned)
+
+Mining quality is highly prompt-dependent. Plan a dedicated iteration loop:
+
+* add a small “good vs bad” examples file for skills/prompts (transferable vs one-off, tool-centric vs patch-centric)
+* tune `src/prompts/mining_map.md`, `src/prompts/mining_refine.md`, and `src/prompts/mining_reduce.md` against those examples
+* keep examples + rubrics in-repo so improvements are reviewable and testable
 
 ### 5.5 Optional deep-dive step (only when needed)
 
 If `needsMoreContext` is true for important candidates, run a targeted second pass:
 
 * load the full `SessionDigest` for the referenced sessions
-* provide a bounded excerpt window (user inputs + final outcome + minimal tool metadata)
+* provide a bounded excerpt window **around the specific requestId** (previous user message + previous outcome, the user message, minimal tool trace, assistant outcome)
 * ask Codex to refine the candidate spec
 
 This keeps additional calls small and targeted.
@@ -1178,6 +1236,14 @@ CodexSkillExtractor should generate skills that:
 * are explicit about triggers in description
 * avoid ambiguity
 * prefer instructions over scripts unless determinism is needed
+
+### 8.3b Skill-creator rubric (planned)
+
+For highest quality, add an optional Codex-assisted generation mode that follows the official **skill-creator** guidance:
+
+* load `~/.codex/skills/.system/skill-creator/SKILL.md` as a rubric (or vendor an equivalent rubric into this repo under `src/prompts/`)
+* use a **separate** model/effort for artifact drafting vs mining (e.g. mining: fast; generation: `gpt-5.2` with `high/xhigh`)
+* only generate `SKILL.md` after explicit user selection/approval in the review UI
 
 ### 8.4 Provenance metadata (recommended)
 
@@ -1375,7 +1441,7 @@ If you want a crisp MVP sequence:
    * number of sessions found in 2025–2026
    * list of rollout files (paths)
 2. **MVP-1:** Parse JSONL → build SessionDigest cache for each file
-3. **MVP-2:** Build SessionSynopsis (user inputs + final outcomes)
+3. **MVP-2:** Build SessionSynopsis (request-centric: each user message as a request + minimal tool trace; outcomes stored for follow-up context)
 4. **MVP-3:** Packetize synopses into corpus packets (cached on disk)
 5. **MVP-4:** Codex map step: mine candidates per packet (structured output)
 6. **MVP-5:** Codex reduce step: consolidate candidates → clusters + interactive selection UI
