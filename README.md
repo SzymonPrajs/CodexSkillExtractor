@@ -39,7 +39,10 @@ npm run extract_codex_skills
   - env alternative: `CODEX_SKILL_EXTRACTOR_HOME`
 - `--years 2025,2026`: restrict scan years
 - `--since/--until`: restrict by date
-- `--model <name>` / `--reasoning-effort low|medium|high`
+- `--mine <model-effort>`: mining (map/refine), default `gpt-5.1-mini-medium`
+- `--reduce <model-effort>`: clustering, default `gpt-5.2-medium`
+- `--generate <model-effort>`: SKILL.md generation, default `gpt-5.2-medium`
+- `--evaluate-model <model-effort>`: evaluation model (with `--evaluate`)
 - `--dry-run`: do not write outputs
 - `--out <dir>`: write generated artifacts to a staging directory
 - `--max-sessions <n>`: limit rollout files processed

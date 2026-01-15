@@ -50,10 +50,10 @@ cli.option("--state-dir <path>", "Where to store cache/reports (default: ~/.code
 cli.option("--years <years>", "Comma-separated years", { default: "2025,2026" });
 cli.option("--since <date>", "Only scan sessions on/after date (YYYY-MM-DD)");
 cli.option("--until <date>", "Only scan sessions on/before date (YYYY-MM-DD)");
-cli.option("--model <name>", "Model name", { default: "gpt-5.2" });
-cli.option("--reasoning-effort <level>", "low|medium|high", { default: "medium" });
-cli.option("--mine-model <name>", "Model for mining candidates (map/refine, default: --model)");
-cli.option("--mine-reasoning-effort <level>", "minimal|low|medium|high|xhigh", { default: "low" });
+cli.option("--mine <spec>", "Model+effort for mining (map/refine), e.g. gpt-5.1-mini-medium", { default: "gpt-5.1-mini-medium" });
+cli.option("--reduce <spec>", "Model+effort for reduce clustering, e.g. gpt-5.2-medium", { default: "gpt-5.2-medium" });
+cli.option("--generate <spec>", "Model+effort for SKILL.md generation, e.g. gpt-5.2-medium", { default: "gpt-5.2-medium" });
+cli.option("--evaluate-model <spec>", "Model+effort for skill evaluation (when --evaluate)", { default: "gpt-5.2-medium" });
 cli.option("--dry-run", "Do not write skills/prompts");
 cli.option("--out <dir>", "Write generated artifacts to this directory");
 cli.option("--install <mode>", "repo|user|none|interactive", { default: "interactive" });
@@ -90,6 +90,65 @@ function parseIgnorePaths(value: string): string[] {
     .filter(Boolean);
 }
 
+type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
+
+type ModelSpec = {
+  spec: string;
+  model: string;
+  reasoningEffort: ReasoningEffort;
+};
+
+const DEFAULT_MINING_SPEC = "gpt-5.1-mini-medium";
+const DEFAULT_REDUCE_SPEC = "gpt-5.2-medium";
+const DEFAULT_GENERATE_SPEC = "gpt-5.2-medium";
+const DEFAULT_EVALUATE_SPEC = "gpt-5.2-medium";
+
+const REASONING_EFFORTS: ReasoningEffort[] = ["minimal", "low", "medium", "high", "xhigh"];
+
+function parseModelSpec(input: string, fallbackEffort: ReasoningEffort = "medium"): ModelSpec {
+  const raw = String(input || "").trim();
+  if (!raw) {
+    throw new Error("Model spec is required, e.g. gpt-5.2-medium");
+  }
+  const lower = raw.toLowerCase();
+  const effort = REASONING_EFFORTS.find((e) => lower.endsWith(`-${e}`));
+  if (!effort) {
+    return {
+      spec: `${raw}-${fallbackEffort}`,
+      model: raw,
+      reasoningEffort: fallbackEffort
+    };
+  }
+  const model = raw.slice(0, raw.length - effort.length - 1);
+  if (!model.trim()) {
+    throw new Error(`Invalid model spec "${input}" (missing model before effort suffix)`);
+  }
+  return {
+    spec: `${model}-${effort}`,
+    model: model,
+    reasoningEffort: effort
+  };
+}
+
+function getModelSpec(options: any, stage: "mine" | "reduce" | "generate" | "evaluate"): ModelSpec {
+  if (stage === "mine") return parseModelSpec(options.mine || DEFAULT_MINING_SPEC);
+  if (stage === "reduce") return parseModelSpec(options.reduce || DEFAULT_REDUCE_SPEC);
+  if (stage === "generate") return parseModelSpec(options.generate || DEFAULT_GENERATE_SPEC);
+  return parseModelSpec(options.evaluateModel || DEFAULT_EVALUATE_SPEC);
+}
+
+function buildModelsLine(options: any): string {
+  const mine = getModelSpec(options, "mine").spec;
+  const reduce = getModelSpec(options, "reduce").spec;
+  const generate = getModelSpec(options, "generate").spec;
+  let line = `Models: mine ${mine} | reduce ${reduce} | generate ${generate}`;
+  if (options.evaluate) {
+    const evalSpec = getModelSpec(options, "evaluate").spec;
+    line += ` | eval ${evalSpec}`;
+  }
+  return line;
+}
+
 function syncSdkCodexHomeAuth(codexHome: string, sdkCodexHome: string): void {
   const files: Array<{ name: string; mode?: number }> = [
     { name: "auth.json", mode: 0o600 },
@@ -108,6 +167,14 @@ function syncSdkCodexHomeAuth(codexHome: string, sdkCodexHome: string): void {
       // Best-effort: allow env-based auth (OPENAI_API_KEY/CODEX_API_KEY) to still work.
     }
   }
+}
+
+function loadSkillCreatorRubric(codexHome: string): string {
+  const rubricPath = path.join(codexHome, "skills", ".system", "skill-creator", "SKILL.md");
+  if (!fs.existsSync(rubricPath)) {
+    throw new Error(`Skill-creator rubric not found at ${rubricPath}`);
+  }
+  return fs.readFileSync(rubricPath, "utf8");
 }
 
 function createReporterFromOptions(options: any) {
@@ -345,18 +412,15 @@ async function buildDigests(
   };
 }
 
-function createEngine(
-  options: any,
-  overrides: { model?: string; reasoningEffort?: string } = {}
-): Engine {
+function createEngine(options: any, spec: ModelSpec): Engine {
   const codexHome = resolveCodexHome(options.codexHome);
   const stateDir = resolveStateDir(options.stateDir);
   const sdkCodexHome = getExtractorPaths(stateDir).sdkCodexHome;
   ensureDir(sdkCodexHome);
   syncSdkCodexHomeAuth(codexHome, sdkCodexHome);
   const config = {
-    model: overrides.model || options.model,
-    reasoningEffort: overrides.reasoningEffort || options.reasoningEffort,
+    model: spec.model,
+    reasoningEffort: spec.reasoningEffort,
     sdkCodexHome
   } as const;
   return new SdkEngine(config);
@@ -492,10 +556,11 @@ function promptHash(fileName: string): string {
 }
 
 function miningOptionsHash(options: any): string {
+  const spec = getModelSpec(options, "mine");
   return sha1(JSON.stringify({
     v: MINING_PIPELINE_VERSION,
-    model: String(options.mineModel || options.model || ""),
-    reasoningEffort: String(options.mineReasoningEffort || options.reasoningEffort || ""),
+    model: spec.model,
+    reasoningEffort: spec.reasoningEffort,
     prompts: {
       map: promptHash("mining_map.md"),
       refine: promptHash("mining_refine.md")
@@ -504,10 +569,11 @@ function miningOptionsHash(options: any): string {
 }
 
 function clusterOptionsHash(options: any): string {
+  const spec = getModelSpec(options, "reduce");
   return sha1(JSON.stringify({
     v: CLUSTER_PIPELINE_VERSION,
-    model: String(options.model || ""),
-    reasoningEffort: String(options.reasoningEffort || ""),
+    model: spec.model,
+    reasoningEffort: spec.reasoningEffort,
     prompts: {
       reduce: promptHash("mining_reduce.md")
     }
@@ -683,10 +749,8 @@ async function mineCandidates(
     .filter((p) => p.contents.trim().length > 0);
 
   const progress = reporter?.startProgress(label, packetsWithContents.length);
-  const engine = createEngine(options, {
-    model: options.mineModel,
-    reasoningEffort: options.mineReasoningEffort
-  });
+  const miningSpec = getModelSpec(options, "mine");
+  const engine = createEngine(options, miningSpec);
   const startedAt = Date.now();
   const totalPackets = packetsWithContents.length;
 
@@ -807,7 +871,8 @@ async function buildCodexClusters(
   }
 
   const spinner = reporter?.startSpinner(label);
-  const engine = createEngine(options);
+  const reduceSpec = getModelSpec(options, "reduce");
+  const engine = createEngine(options, reduceSpec);
   let consolidated: Awaited<ReturnType<typeof consolidateCandidatesToClusters>>;
   try {
     consolidated = await consolidateCandidatesToClusters({
@@ -908,6 +973,8 @@ async function reviewAndGenerateFromClusters(params: {
   let generatedPrompts = 0;
   let skippedOutputs = 0;
   const outputPaths = new Set<string>();
+  let skillEngine: Engine | null = null;
+  let skillRubric: string | null = null;
 
   for (const decision of decisions) {
     if (decision.outputType === "skip") continue;
@@ -932,13 +999,22 @@ async function reviewAndGenerateFromClusters(params: {
         skippedOutputs += 1;
         continue;
       }
-      const result = generateSkill({
+      if (!skillEngine) {
+        const generateSpec = getModelSpec(params.options, "generate");
+        skillEngine = createEngine(params.options, generateSpec);
+      }
+      if (!skillRubric) {
+        skillRubric = loadSkillCreatorRubric(params.codexHome);
+      }
+      const result = await generateSkill({
         baseDir,
         cluster,
         name: decision.name,
         description: decision.description,
         conflict,
-        includeDirs: Boolean(params.options.includeAssetDirs)
+        includeDirs: Boolean(params.options.includeAssetDirs),
+        engine: skillEngine,
+        rubric: skillRubric
       });
       if (result.skipped) {
         params.reporter.warn(`Skipped skill (exists): ${decision.name}`);
@@ -978,7 +1054,8 @@ async function reviewAndGenerateFromClusters(params: {
 
     if (params.options.evaluate && decision.outputType === "skill") {
       try {
-        const engine = createEngine(params.options);
+        const evalSpec = getModelSpec(params.options, "evaluate");
+        const engine = createEngine(params.options, evalSpec);
         const evalResult = await evaluateSkill(engine, cluster, decision.name);
         evaluationResults.push(evalResult);
         params.reporter.info(`Evaluation for ${decision.name}: ${evalResult.result}`);
@@ -1025,8 +1102,7 @@ async function runEndToEnd(options: any) {
     });
     const hasDateRange = Boolean(scanResult.stats.minDate || scanResult.stats.maxDate);
     reporter.header({
-      model: options.model,
-      reasoningEffort: options.reasoningEffort,
+      modelsLine: buildModelsLine(options),
       engine: "sdk",
       codexHome,
       stateDir,
@@ -1039,7 +1115,7 @@ async function runEndToEnd(options: any) {
     reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
     reporter.info("[2/6] Build synopses -> per-message requests + minimal tool traces");
     reporter.info("[3/6] Pack corpus -> packets sized for context");
-    reporter.info(`[4/6] Mine candidates -> Codex map step (${options.mineModel || options.model}, ${options.mineReasoningEffort || options.reasoningEffort})`);
+    reporter.info(`[4/6] Mine candidates -> Codex map step (${getModelSpec(options, "mine").spec})`);
     reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
     reporter.info("[6/6] Review -> interactive selection + generation");
 
@@ -1151,8 +1227,7 @@ async function runReview(options: any) {
     const manifest = cache.readManifest();
     const range = getManifestRange(manifest);
     reporter.header({
-      model: options.model,
-      reasoningEffort: options.reasoningEffort,
+      modelsLine: buildModelsLine(options),
       engine: "sdk",
       codexHome,
       stateDir,

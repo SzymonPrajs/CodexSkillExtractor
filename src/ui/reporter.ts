@@ -10,8 +10,7 @@ export type ReporterOptions = {
 };
 
 export type HeaderInfo = {
-  model: string;
-  reasoningEffort: string;
+  modelsLine: string;
   engine: string;
   codexHome?: string;
   stateDir?: string;
@@ -172,7 +171,7 @@ export function createReporter(opts: ReporterOptions = {}): Reporter {
     const icon = "⌁";
     const title = `${icon} Codex Skill Extractor`;
     const tagline = "Turn your Codex history into reusable skills & prompts";
-    const config = `Model: ${info.model}  |  Reasoning: ${info.reasoningEffort}  |  Engine: ${info.engine}`;
+    const config = `${info.modelsLine}  |  Engine: ${info.engine}`;
     let range = "";
     if (info.rangeLabel) {
       range = `Range: ${info.rangeLabel}`;
