@@ -172,12 +172,14 @@ Use this as the “source of truth” for implementation progress.
   - [x] cluster list shows a short description per cluster and supports `esc` to cancel/quit review cleanly
   - [x] per-cluster detail view (evidence + canonical intent + signals)
   - [x] preselect previously chosen clusters and pin them to the top of the list
+  - [x] use a fast top-level menu (accept / skip / edit) with an edit submenu and back navigation
 - [x] Implement per-cluster decisions:
   - [x] generate skill
   - [x] generate prompt
   - [x] skip
   - [x] merge with another cluster (or mark “merge later”)
   - [x] edit (name/description/trigger hints)
+- [x] Auto-suggest skill vs prompt with a brief explanation and allow override (no forced selector).
 - [x] Support LLM-based name/description refinement from a short instruction (no manual rewrite required).
 - [x] Show similar existing skills (name/description match) during review to help avoid duplicates.
 - [x] Implement install location choices:
@@ -222,6 +224,7 @@ Use this as the “source of truth” for implementation progress.
   - [x] skip
 - [x] Print clear post-install instructions (restart/reload Codex).
 - [x] Codex-assisted SKILL.md drafting mode follows the built-in `skill-creator` rubric (separate model/effort from mining; generation only after user approval).
+- [x] Strip whole-file Markdown code fences from Codex outputs before linting/writing (common model behavior).
 
 **Definition of done:** Selecting “generate skill” creates valid on-disk skills that Codex can load after restart.
 
@@ -232,9 +235,11 @@ Use this as the “source of truth” for implementation progress.
 ## MVP-9 — Prompt generation (custom prompts)
 
 - [x] Implement prompt generator:
+  - [x] generate via Codex (not a static template)
   - [x] write to `~/.codex/prompts/<prompt-name>.md`
   - [x] include YAML front matter (`description`, optional `argument-hint`)
-  - [x] include body template with placeholders
+  - [x] include a reusable prompt body with placeholders
+- [x] Strip whole-file Markdown code fences from Codex prompt outputs before validation/writing.
 - [x] Enforce “top-level only” constraint (no directories).
 - [x] Implement conflict resolution (overwrite/rename/skip).
 - [x] Print invocation help (`/prompts:<name>` + restart note).

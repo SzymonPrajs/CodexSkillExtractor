@@ -1179,6 +1179,8 @@ In the terminal:
 * per candidate:
 
   * choose output type (skill vs prompt)
+  * auto-suggest skill vs prompt with a simple doc-based explanation and allow override
+  * review menu uses a fast top-level choice (accept / skip / edit), with edit opening a submenu that supports “back”
   * edit name and description
   * optionally refine name/description via short instruction (LLM rewrite)
   * surface similar existing skills (name/description match) to avoid duplicates
@@ -1229,6 +1231,7 @@ Also implement a linter to catch:
 * multiline YAML values
 * missing `---` delimiters
 * invalid UTF-8
+* common LLM wrapping issues (e.g., whole-file ``` fences) by stripping outer fences before validation
 
 ### 8.3 Skill content style guide (internal)
 
@@ -1300,6 +1303,14 @@ Use skills when:
 * it benefits from scripts/references/assets
 
 Codex docs: “If you want Codex to implicitly invoke it, use skills.”
+
+### 9.4 Prompt generation (Codex-assisted)
+
+Prompts are drafted by Codex (similar to SKILL.md generation), not via a static template:
+
+* use a prompt-generation template (`generate_prompt.md`) and the generate model spec
+* validate YAML front matter (description, argument-hint)
+* strip outer ``` fences before validation (common LLM behavior)
 
 ---
 

@@ -85,6 +85,8 @@ If a mined candidate requests more context, an optional deep-dive step may send 
   - user-scoped: `~/.codex/skills/<skill-name>/SKILL.md`
 - Prompts:
   - `~/.codex/prompts/<prompt-name>.md`
+
+Skills and prompts are **drafted by Codex** (using the generate model) and then written to disk.
 - Cache:
   - `~/.codex-skill-extractor/cache/<profile-id>/*`
     - `digests/` — `SessionDigest` (thin parsed index)
