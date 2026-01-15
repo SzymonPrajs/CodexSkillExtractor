@@ -26,6 +26,7 @@ export type ClustersIndex = {
   createdAt: string;
   updatedAt: string;
   candidateIdsHash: string;
+  optionsHash: string;
   clusterIds: string[];
 };
 
@@ -52,6 +53,7 @@ export type MiningIndex = {
   createdAt: string;
   updatedAt: string;
   packetIdsHash: string;
+  optionsHash: string;
   candidateIds: string[];
   llm?: {
     calls: number;
@@ -64,6 +66,7 @@ export type MiningIndex = {
 export type PacketMiningResult = {
   schemaVersion: 1;
   createdAt: string;
+  optionsHash: string;
   packetId: string;
   candidateIds: string[];
   llm?: {
@@ -77,6 +80,7 @@ export type CandidateRefinement = {
   schemaVersion: 1;
   createdAt: string;
   candidateId: string;
+  optionsHash: string;
   inputHash: string;
   draft: unknown;
   llm?: {

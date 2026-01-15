@@ -14,6 +14,7 @@ import { fileContainsPattern } from "./parse/ignore.js";
 import { buildSynopsisFromDigest } from "./parse/synopsis.js";
 import { packetizeSynopsesWithContents } from "./parse/packets.js";
 import { sha1 } from "./shared/hash.js";
+import { loadPromptFile } from "./shared/promptFiles.js";
 import { mergeClusters } from "./cluster/merge.js";
 import { SdkEngine } from "./engine/sdkEngine.js";
 import type { Engine } from "./engine/types.js";
@@ -126,6 +127,7 @@ type DigestBuildResult = {
   manifest: Manifest;
   scanStats: ScanStats;
   diff: ReturnType<typeof diffManifest>;
+  activeRolloutKeys: string[];
   parsedCount: number;
   skippedContent: number;
   skippedWorkdir: number;
@@ -235,7 +237,23 @@ async function buildDigests(
   const previous = cache.readManifest();
   const diff = diffManifest(manifest, previous);
   const maxSessions = Number(options.maxSessions || 0);
-  const toProcess = maxSessions > 0 ? diff.newOrChanged.slice(0, maxSessions) : diff.newOrChanged;
+  const orderedEntries = Object.values(manifest.entries).sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return a.rolloutPath.localeCompare(b.rolloutPath);
+  });
+  const activeEntries = maxSessions > 0 ? orderedEntries.slice(0, maxSessions) : orderedEntries;
+  const prevEntriesByPath = previous?.entries || {};
+  const toProcess = activeEntries.filter((entry) => {
+    const prev = prevEntriesByPath[entry.rolloutPath];
+    const changed = !prev || prev.rolloutKey !== entry.rolloutKey;
+    if (changed) return true;
+    try {
+      return cache.readDigest(entry.rolloutKey) == null;
+    } catch {
+      return true;
+    }
+  });
 
   if (options.verbose || options.json) {
     logger.info(`Scan summary: ${Object.keys(manifest.entries).length} sessions, ${diff.newOrChanged.length} new/changed.`);
@@ -260,11 +278,8 @@ async function buildDigests(
     if (options.since || options.until) {
       reporter.info(`Filter range: ${options.since || "start"} -> ${options.until || "now"}`);
     }
-    if (maxSessions > 0) {
-      reporter.info(`Processing ${toProcess.length}/${diff.newOrChanged.length} new/changed sessions (limit ${maxSessions})`);
-    } else {
-      reporter.info(`Processing ${toProcess.length} new/changed sessions`);
-    }
+    const activeLabel = maxSessions > 0 ? ` (limit ${maxSessions})` : "";
+    reporter.info(`Processing ${toProcess.length}/${activeEntries.length} sessions${activeLabel}`);
     reporter.section("Stage progress");
   }
   if (options.verbose || options.json) logger.info(`Parsing ${toProcess.length} rollout files...`);
@@ -315,11 +330,15 @@ async function buildDigests(
     updatedAt: new Date().toISOString()
   });
 
+  const availableDigestKeys = new Set(cache.listDigestKeys());
+  const activeRolloutKeys = activeEntries.map((e) => e.rolloutKey).filter((k) => availableDigestKeys.has(k));
+
   return {
     cache,
     manifest,
     scanStats,
     diff,
+    activeRolloutKeys,
     parsedCount: processed,
     skippedContent,
     skippedWorkdir
@@ -407,14 +426,10 @@ type CodexClustersBuildResult = MiningBuildResult & {
   reduceUsage: EngineUsage | null;
 };
 
-function getActiveDigestKeys(manifest: Manifest): string[] {
-  return Object.values(manifest.entries).map((e) => e.rolloutKey);
-}
-
-function loadActiveDigests(cache: FileCache, manifest: Manifest): SessionDigest[] {
+function loadActiveDigests(cache: FileCache, manifest: Manifest, keys: string[]): SessionDigest[] {
   const byKey = new Map(Object.values(manifest.entries).map((e) => [e.rolloutKey, e]));
   const digests: SessionDigest[] = [];
-  for (const key of getActiveDigestKeys(manifest)) {
+  for (const key of keys) {
     const digest = cache.readDigest(key);
     if (!digest) continue;
     const entry = byKey.get(key);
@@ -467,12 +482,48 @@ function getManifestRange(manifest: Manifest | null): { since?: string; until?: 
   return { since: dates[0], until: dates[dates.length - 1] };
 }
 
+const SYNOPSIS_PIPELINE_VERSION = 4;
+const PACKET_PIPELINE_VERSION = 2;
+const MINING_PIPELINE_VERSION = 2;
+const CLUSTER_PIPELINE_VERSION = 2;
+
+function promptHash(fileName: string): string {
+  return sha1(loadPromptFile(fileName));
+}
+
+function miningOptionsHash(options: any): string {
+  return sha1(JSON.stringify({
+    v: MINING_PIPELINE_VERSION,
+    model: String(options.mineModel || options.model || ""),
+    reasoningEffort: String(options.mineReasoningEffort || options.reasoningEffort || ""),
+    prompts: {
+      map: promptHash("mining_map.md"),
+      refine: promptHash("mining_refine.md")
+    }
+  }));
+}
+
+function clusterOptionsHash(options: any): string {
+  return sha1(JSON.stringify({
+    v: CLUSTER_PIPELINE_VERSION,
+    model: String(options.model || ""),
+    reasoningEffort: String(options.reasoningEffort || ""),
+    prompts: {
+      reduce: promptHash("mining_reduce.md")
+    }
+  }));
+}
+
 function synopsisOptionsHash(options: any): string {
-  return sha1(JSON.stringify({ mode: String(options.synopsisMode || "balanced") }));
+  return sha1(JSON.stringify({
+    v: SYNOPSIS_PIPELINE_VERSION,
+    mode: String(options.synopsisMode || "balanced")
+  }));
 }
 
 function packetOptionsHash(options: any): string {
   return sha1(JSON.stringify({
+    v: PACKET_PIPELINE_VERSION,
     maxTokens: Number(options.packetMaxTokens || 0),
     format: String(options.packetFormat || "md")
   }));
@@ -486,7 +537,7 @@ async function buildSynopses(
 ): Promise<SynopsisBuildResult> {
   const digest = digestResult ?? await buildDigests(options, reporter);
   const cache = digest.cache;
-  const keys = getActiveDigestKeys(digest.manifest);
+  const keys = digest.activeRolloutKeys;
   const digestKeysHash = sha1([...keys].sort().join("|"));
   const optionsHash = synopsisOptionsHash(options);
 
@@ -555,7 +606,10 @@ async function buildPackets(
 ): Promise<PacketBuildResult> {
   const syn = synopsisResult ?? await buildSynopses(options, reporter);
   const cache = syn.cache;
-  const synopsisKeysHash = sha1([...syn.synopsisKeys].sort().join("|"));
+  const synopsisKeysHash = sha1(JSON.stringify({
+    keys: [...syn.synopsisKeys].sort(),
+    synopsisOptionsHash: syn.synopsisOptionsHash
+  }));
   const optionsHash = packetOptionsHash(options);
   const index = cache.readPacketsIndex();
 
@@ -608,8 +662,9 @@ async function mineCandidates(
   const packets = result.packets;
   const packetIdsHash = sha1(packets.map((p) => p.packetId).sort().join("|"));
   const index = cache.readMiningIndex();
+  const optionsHash = miningOptionsHash(options);
 
-  if (index && index.packetIdsHash === packetIdsHash) {
+  if (index && index.packetIdsHash === packetIdsHash && index.optionsHash === optionsHash) {
     return {
       ...result,
       candidates: cache.listCandidates(),
@@ -621,7 +676,7 @@ async function mineCandidates(
     };
   }
 
-  const digests = loadActiveDigests(cache, result.manifest);
+  const digests = loadActiveDigests(cache, result.manifest, result.activeRolloutKeys);
   const digestsBySessionId = new Map(digests.map((d) => [d.sessionId, d]));
   const packetsWithContents = packets
     .map((packet) => ({ packetId: packet.packetId, contents: cache.readPacketContents(packet) || "" }))
@@ -640,11 +695,16 @@ async function mineCandidates(
       engine,
       packets: packetsWithContents,
       digestsBySessionId,
-      readPacketResult: (packetId) => cache.readPacketMiningResult(packetId),
+      readPacketResult: (packetId) => {
+        const existing = cache.readPacketMiningResult(packetId);
+        if (!existing || existing.optionsHash !== optionsHash) return null;
+        return existing;
+      },
       writePacketResult: (packetId, candidateIds, usage) => {
         cache.writePacketMiningResult({
           schemaVersion: 1,
           createdAt: new Date().toISOString(),
+          optionsHash,
           packetId,
           candidateIds,
           llm: usage ? usageToMiningIndexUsage(usage) : undefined
@@ -654,7 +714,7 @@ async function mineCandidates(
       writeCandidate: (candidate) => cache.writeCandidate(candidate),
       readRefinement: (candidateId, inputHash) => {
         const existing = cache.readCandidateRefinement(candidateId);
-        if (!existing || existing.inputHash !== inputHash) return null;
+        if (!existing || existing.optionsHash !== optionsHash || existing.inputHash !== inputHash) return null;
         try {
           validateOrThrow(CandidateDraftSchema, existing.draft, "CandidateDraft");
           return existing.draft as any;
@@ -667,11 +727,13 @@ async function mineCandidates(
           schemaVersion: 1,
           createdAt: new Date().toISOString(),
           candidateId,
+          optionsHash,
           inputHash,
           draft,
           llm: usage ? usageToMiningIndexUsage(usage) : undefined
         });
       },
+      refinementSalt: optionsHash,
       onProgress: (p) => {
         const totals = usageTokenTotals(p.usage);
         const elapsed = (Date.now() - startedAt) / 1000;
@@ -701,6 +763,7 @@ async function mineCandidates(
       createdAt: index?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       packetIdsHash,
+      optionsHash,
       candidateIds: candidates.map((c) => c.candidateId),
       llm: stats.usage
         ? { calls: stats.calls, ...usageToMiningIndexUsage(stats.usage) }
@@ -731,8 +794,9 @@ async function buildCodexClusters(
   const candidates = result.candidates;
   const candidateIdsHash = sha1(candidates.map((c) => c.candidateId).sort().join("|"));
   const index = cache.readClustersIndex();
+  const optionsHash = clusterOptionsHash(options);
 
-  if (index && index.candidateIdsHash === candidateIdsHash) {
+  if (index && index.candidateIdsHash === candidateIdsHash && index.optionsHash === optionsHash) {
     return {
       ...result,
       clusters: cache.listClusters(),
@@ -767,6 +831,7 @@ async function buildCodexClusters(
     createdAt: index?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     candidateIdsHash,
+    optionsHash,
     clusterIds: consolidated.clusters.map((c) => c.clusterId)
   });
 
@@ -972,14 +1037,14 @@ async function runEndToEnd(options: any) {
     });
     reporter.section("Pipeline");
     reporter.info("[1/6] Parse sessions -> digests (prompts, tool calls, token stats)");
-    reporter.info("[2/6] Build synopses -> user inputs + final outcomes");
+    reporter.info("[2/6] Build synopses -> per-message requests + minimal tool traces");
     reporter.info("[3/6] Pack corpus -> packets sized for context");
     reporter.info(`[4/6] Mine candidates -> Codex map step (${options.mineModel || options.model}, ${options.mineReasoningEffort || options.reasoningEffort})`);
     reporter.info("[5/6] Consolidate clusters -> Codex reduce step");
     reporter.info("[6/6] Review -> interactive selection + generation");
 
     const digestResult = await buildDigests(options, reporter, "[1/6] Parsing sessions", scanResult);
-    const digests = loadActiveDigests(digestResult.cache, digestResult.manifest);
+    const digests = loadActiveDigests(digestResult.cache, digestResult.manifest, digestResult.activeRolloutKeys);
     const digestMetrics = computeDigestMetrics(digests);
     reporter.section("Session details");
     reporter.digestOverview({
@@ -1022,8 +1087,10 @@ async function runEndToEnd(options: any) {
     const synResult = await buildSynopses(options, reporter, digestResult, "[2/6] Building synopses");
     reporter.section("Corpus overview");
     const corpus = summarizeMiningCorpus(synResult.synopses);
-    reporter.info(`Synopses: ${corpus.sessions} | with outcome: ${corpus.withOutcome} | user inputs: ${corpus.totalUserInputs}`);
-    reporter.info(`Estimated synopsis tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
+    reporter.info(
+      `Synopses: ${corpus.sessions} | sessions w/ outcome: ${corpus.withOutcome} | requests: ${corpus.totalRequests} (w/ tools: ${corpus.requestsWithToolTrace})`
+    );
+    reporter.info(`Estimated mining corpus tokens (pre-packet): ~${formatCompact(corpus.estimatedTokens)}`);
     const redactionKeys = Object.keys(corpus.redactions);
     if (redactionKeys.length) {
       reporter.info(`Filters applied: ${redactionKeys.map((k) => `${k} (${corpus.redactions[k]})`).join(", ")}`);
