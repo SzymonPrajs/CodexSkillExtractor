@@ -156,6 +156,7 @@ Use this as the “source of truth” for implementation progress.
   - [x] evidence excerpts + stats
 - [x] Cluster cache invalidates on prompt/model changes (options hash), so reruns don’t require `--reset-cache` for prompt edits.
 - [x] Support merging clusters in the interactive UI.
+- [x] When clusters already exist, allow a fast delta-assign path for small batches of new candidates (fallback to full reduce when changes are large).
 
 **Definition of done:** Clusters are coherent, deduped, and ready for interactive review.
 
@@ -170,12 +171,15 @@ Use this as the “source of truth” for implementation progress.
   - [x] cluster list with filtering/search
   - [x] cluster list shows a short description per cluster and supports `esc` to cancel/quit review cleanly
   - [x] per-cluster detail view (evidence + canonical intent + signals)
+  - [x] preselect previously chosen clusters and pin them to the top of the list
 - [x] Implement per-cluster decisions:
   - [x] generate skill
   - [x] generate prompt
   - [x] skip
   - [x] merge with another cluster (or mark “merge later”)
   - [x] edit (name/description/trigger hints)
+- [x] Support LLM-based name/description refinement from a short instruction (no manual rewrite required).
+- [x] Show similar existing skills (name/description match) during review to help avoid duplicates.
 - [x] Implement install location choices:
   - [x] skill: repo-scoped `.codex/skills/...` vs user-scoped `~/.codex/skills/...`
   - [x] prompt: `~/.codex/prompts/<name>.md`

@@ -437,7 +437,7 @@ export async function mineCandidatesFromPackets(params: {
   };
 }
 
-function buildEvidenceFromCandidates(candidateIds: string[], candidatesById: Map<string, Candidate>): Cluster["evidence"] {
+export function buildEvidenceFromCandidates(candidateIds: string[], candidatesById: Map<string, Candidate>): Cluster["evidence"] {
   const evidence: Cluster["evidence"] = [];
   const seen = new Set<string>();
   for (const id of candidateIds) {
@@ -469,6 +469,40 @@ function buildEvidenceFromCandidates(candidateIds: string[], candidatesById: Map
   return evidence;
 }
 
+export function buildClusterFromCandidates(params: {
+  canonical: Cluster["canonical"];
+  recommendedOutput: Cluster["recommendedOutput"];
+  memberCandidateIds: string[];
+  candidatesById: Map<string, Candidate>;
+  clusterId?: string;
+}): Cluster {
+  const memberIds = Array.from(new Set(params.memberCandidateIds)).filter((id) => params.candidatesById.has(id));
+  if (memberIds.length === 0) {
+    throw new Error("Cannot build cluster without member candidates");
+  }
+  const sessionIds = new Set<string>();
+  for (const id of memberIds) {
+    const cand = params.candidatesById.get(id);
+    if (!cand) continue;
+    for (const s of cand.supportingSessions) sessionIds.add(s.sessionId);
+  }
+  const clusterId = params.clusterId || sha1(`${normalizeKey(params.canonical.title)}:${memberIds.sort().join("|")}`);
+  const evidence = buildEvidenceFromCandidates(memberIds, params.candidatesById);
+  const cluster: Cluster = {
+    schemaVersion: 1,
+    createdAt: new Date().toISOString(),
+    clusterId,
+    recommendedOutput: params.recommendedOutput,
+    canonical: params.canonical,
+    memberCandidateIds: memberIds,
+    evidence,
+    stats: { sessionCount: sessionIds.size, memberCount: memberIds.length },
+    scores: { confidence: 0.7, value: sessionIds.size }
+  };
+  validateOrThrow(ClusterSchema, cluster, "Cluster");
+  return cluster;
+}
+
 export async function consolidateCandidatesToClusters(params: {
   engine: Engine;
   candidates: Candidate[];
@@ -497,26 +531,12 @@ export async function consolidateCandidatesToClusters(params: {
   for (const draft of response.clusters) {
     const memberIds = Array.from(new Set(draft.memberCandidateIds)).filter((id) => candidatesById.has(id));
     if (memberIds.length === 0) continue;
-    const sessionIds = new Set<string>();
-    for (const id of memberIds) {
-      const cand = candidatesById.get(id);
-      if (!cand) continue;
-      for (const s of cand.supportingSessions) sessionIds.add(s.sessionId);
-    }
-    const clusterId = sha1(`${normalizeKey(draft.canonical.title)}:${memberIds.sort().join("|")}`);
-    const evidence = buildEvidenceFromCandidates(memberIds, candidatesById);
-    const cluster: Cluster = {
-      schemaVersion: 1,
-      createdAt: new Date().toISOString(),
-      clusterId,
-      recommendedOutput: draft.recommendedOutput,
+    const cluster = buildClusterFromCandidates({
       canonical: draft.canonical,
+      recommendedOutput: draft.recommendedOutput,
       memberCandidateIds: memberIds,
-      evidence,
-      stats: { sessionCount: sessionIds.size, memberCount: memberIds.length },
-      scores: { confidence: 0.7, value: sessionIds.size }
-    };
-    validateOrThrow(ClusterSchema, cluster, "Cluster");
+      candidatesById
+    });
     clusters.push(cluster);
   }
 

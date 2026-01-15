@@ -3,6 +3,9 @@ import path from "node:path";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
+import { glob } from "tinyglobby";
+import yaml from "yaml";
+import { Type, Static } from "@sinclair/typebox";
 import { createLogger } from "./shared/logger.js";
 import { getCodexPaths, getExtractorPaths, getExtractorProfilePaths, resolveCodexHome, resolveStateDir, ensureDir } from "./shared/paths.js";
 import { validateOrThrow } from "./shared/validate.js";
@@ -14,14 +17,14 @@ import { fileContainsPattern } from "./parse/ignore.js";
 import { buildSynopsisFromDigest } from "./parse/synopsis.js";
 import { packetizeSynopsesWithContents } from "./parse/packets.js";
 import { sha1 } from "./shared/hash.js";
-import { loadPromptFile } from "./shared/promptFiles.js";
+import { loadPromptFile, renderPromptFile } from "./shared/promptFiles.js";
 import { mergeClusters } from "./cluster/merge.js";
 import { SdkEngine } from "./engine/sdkEngine.js";
 import type { Engine } from "./engine/types.js";
 import type { EngineUsage } from "./engine/types.js";
-import { mineCandidatesFromPackets, consolidateCandidatesToClusters, summarizeMiningCorpus, CandidateDraftSchema } from "./engine/mining.js";
-import { runInteractiveSelection } from "./ui/interactive.js";
-import type { ClusterDecision } from "./ui/interactive.js";
+import { mineCandidatesFromPackets, consolidateCandidatesToClusters, summarizeMiningCorpus, CandidateDraftSchema, buildClusterFromCandidates } from "./engine/mining.js";
+import { runInteractiveSelectionWithContext } from "./ui/interactive.js";
+import type { ClusterDecision, SimilarSkill } from "./ui/interactive.js";
 import { createReporter } from "./ui/reporter.js";
 import type { Reporter } from "./ui/reporter.js";
 import { generatePrompt, generateSkill } from "./engine/generateArtifacts.js";
@@ -50,8 +53,8 @@ cli.option("--state-dir <path>", "Where to store cache/reports (default: ~/.code
 cli.option("--years <years>", "Comma-separated years", { default: "2025,2026" });
 cli.option("--since <date>", "Only scan sessions on/after date (YYYY-MM-DD)");
 cli.option("--until <date>", "Only scan sessions on/before date (YYYY-MM-DD)");
-cli.option("--mine <spec>", "Model+effort for mining (map/refine), e.g. gpt-5.1-mini-medium", { default: "gpt-5.1-mini-medium" });
-cli.option("--reduce <spec>", "Model+effort for reduce clustering, e.g. gpt-5.2-medium", { default: "gpt-5.2-medium" });
+cli.option("--mine <spec>", "Model+effort for mining (map/refine), e.g. gpt-5.1-codex-mini-medium", { default: "gpt-5.1-codex-mini-medium" });
+cli.option("--reduce <spec>", "Model+effort for reduce clustering, e.g. gpt-5.1-codex-mini-medium", { default: "gpt-5.1-codex-mini-medium" });
 cli.option("--generate <spec>", "Model+effort for SKILL.md generation, e.g. gpt-5.2-medium", { default: "gpt-5.2-medium" });
 cli.option("--evaluate-model <spec>", "Model+effort for skill evaluation (when --evaluate)", { default: "gpt-5.2-medium" });
 cli.option("--dry-run", "Do not write skills/prompts");
@@ -61,6 +64,7 @@ cli.option("--max-sessions <n>", "Limit sessions processed", { default: "0" });
 cli.option("--synopsis-mode <mode>", "outcomes-only|balanced", { default: "balanced" });
 cli.option("--packet-max-tokens <n>", "Target max tokens per corpus packet", { default: "50000" });
 cli.option("--packet-format <format>", "md|json", { default: "md" });
+cli.option("--reduce-delta-threshold <ratio>", "Max fraction of new candidates to assign into existing clusters before full reduce (0 disables)", { default: "0.1" });
 cli.option("--redact-urls", "Redact URLs in cached text", { default: false });
 cli.option("--redact-secrets", "Redact secrets in cached text", { default: true });
 cli.option("--include-asset-dirs", "Create scripts/references/assets folders in skills", { default: false });
@@ -92,14 +96,52 @@ function parseIgnorePaths(value: string): string[] {
 
 type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
 
+const RefineClusterSchema = Type.Object({
+  name: Type.String(),
+  description: Type.String()
+}, { additionalProperties: false });
+
+type RefineClusterResult = Static<typeof RefineClusterSchema>;
+
+const CanonicalSummarySchema = Type.Object({
+  title: Type.String(),
+  description: Type.String(),
+  intent: Type.String(),
+  triggerHints: Type.Array(Type.String()),
+  inputs: Type.Array(Type.String()),
+  outputs: Type.Array(Type.String()),
+  limitations: Type.Array(Type.String())
+}, { additionalProperties: false });
+
+const AssignCandidatesSchema = Type.Object({
+  assign: Type.Array(Type.Object({
+    candidateId: Type.String(),
+    clusterId: Type.String()
+  }, { additionalProperties: false })),
+  newClusters: Type.Array(Type.Object({
+    recommendedOutput: Type.Union([Type.Literal("skill"), Type.Literal("prompt"), Type.Literal("skip")]),
+    canonical: CanonicalSummarySchema,
+    memberCandidateIds: Type.Array(Type.String(), { minItems: 1 })
+  }, { additionalProperties: false }))
+}, { additionalProperties: false });
+
+type AssignCandidatesResult = Static<typeof AssignCandidatesSchema>;
+
+type SkillMetadata = {
+  name: string;
+  description: string;
+  path: string;
+  scope: "repo" | "user";
+};
+
 type ModelSpec = {
   spec: string;
   model: string;
   reasoningEffort: ReasoningEffort;
 };
 
-const DEFAULT_MINING_SPEC = "gpt-5.1-mini-medium";
-const DEFAULT_REDUCE_SPEC = "gpt-5.2-medium";
+const DEFAULT_MINING_SPEC = "gpt-5.1-codex-mini-medium";
+const DEFAULT_REDUCE_SPEC = "gpt-5.1-codex-mini-medium";
 const DEFAULT_GENERATE_SPEC = "gpt-5.2-medium";
 const DEFAULT_EVALUATE_SPEC = "gpt-5.2-medium";
 
@@ -147,6 +189,127 @@ function buildModelsLine(options: any): string {
     line += ` | eval ${evalSpec}`;
   }
   return line;
+}
+
+function parseJsonSafe(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) return JSON.parse(match[0]);
+    throw new Error("Failed to parse JSON from Codex response");
+  }
+}
+
+function oneLine(text: string): string {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+const STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "to", "of", "for", "with", "without", "in", "on", "at", "by", "from",
+  "is", "are", "be", "as", "that", "this", "these", "those", "it", "its", "into", "over", "under", "up", "down",
+  "use", "using", "used", "make", "making"
+]);
+
+function tokenize(text: string): Set<string> {
+  const cleaned = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const tokens = cleaned.split(" ").map((t) => t.trim()).filter(Boolean);
+  const filtered = tokens.filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+  return new Set(filtered);
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let intersection = 0;
+  for (const token of a) {
+    if (b.has(token)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+function parseSkillFrontMatter(contents: string): { name?: string; description?: string } {
+  const match = contents.match(/^---\s*\n([\s\S]*?)\n---\s*\n/);
+  if (!match) return {};
+  try {
+    const data = yaml.parse(match[1] ?? "") as any;
+    const name = typeof data?.name === "string" ? data.name.trim() : "";
+    const description = typeof data?.description === "string" ? data.description.trim() : "";
+    return { name, description };
+  } catch {
+    return {};
+  }
+}
+
+async function loadSkillMetadata(baseDir: string, scope: "repo" | "user"): Promise<SkillMetadata[]> {
+  if (!fs.existsSync(baseDir)) return [];
+  const files = await glob(["**/SKILL.md"], { cwd: baseDir, onlyFiles: true, dot: true });
+  const skills: SkillMetadata[] = [];
+  for (const relPath of files) {
+    const rel = relPath.replace(/\\/g, "/");
+    if (rel.startsWith(".system/") || rel.includes("/.system/")) continue;
+    if (rel.startsWith("dist/") || rel.includes("/dist/")) continue;
+    const fullPath = path.join(baseDir, relPath);
+    let contents = "";
+    try {
+      contents = fs.readFileSync(fullPath, "utf8");
+    } catch {
+      continue;
+    }
+    const meta = parseSkillFrontMatter(contents);
+    const fallbackName = path.basename(path.dirname(fullPath));
+    const name = oneLine(meta.name || fallbackName);
+    const description = oneLine(meta.description || "");
+    if (!name) continue;
+    skills.push({ name, description, path: fullPath, scope });
+  }
+  return skills;
+}
+
+async function gatherSkillMetadata(codexHome: string): Promise<SkillMetadata[]> {
+  const paths = getCodexPaths(codexHome);
+  const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
+  const [repoSkills, userSkills] = await Promise.all([
+    loadSkillMetadata(repoSkillsDir, "repo"),
+    loadSkillMetadata(paths.userSkillsDir, "user")
+  ]);
+  return [...repoSkills, ...userSkills];
+}
+
+function buildSimilarSkillsIndex(clusters: Cluster[], skills: SkillMetadata[]): Record<string, SimilarSkill[]> {
+  const threshold = 0.18;
+  const limit = 3;
+  if (!clusters.length || !skills.length) return {};
+  const skillTokens = skills.map((skill) => ({
+    skill,
+    tokens: tokenize(`${skill.name} ${skill.description}`)
+  }));
+  const index: Record<string, SimilarSkill[]> = {};
+  for (const cluster of clusters) {
+    const clusterText = [
+      cluster.canonical.title,
+      cluster.canonical.description,
+      cluster.canonical.intent,
+      ...(cluster.canonical.triggerHints || [])
+    ].join(" ");
+    const clusterTokens = tokenize(clusterText);
+    if (!clusterTokens.size) continue;
+    const scored: SimilarSkill[] = [];
+    for (const entry of skillTokens) {
+      const score = jaccard(clusterTokens, entry.tokens);
+      if (score < threshold) continue;
+      scored.push({
+        name: entry.skill.name,
+        description: entry.skill.description,
+        scope: entry.skill.scope,
+        path: entry.skill.path,
+        score
+      });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    if (scored.length) index[cluster.clusterId] = scored.slice(0, limit);
+  }
+  return index;
 }
 
 function syncSdkCodexHomeAuth(codexHome: string, sdkCodexHome: string): void {
@@ -461,6 +624,12 @@ function formatUserFacingError(err: unknown): string {
     ].join(" ");
   }
   return raw;
+}
+
+function parseDeltaThreshold(value: any): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num;
 }
 
 type SynopsisBuildResult = DigestBuildResult & {
@@ -847,6 +1016,122 @@ async function mineCandidates(
   }
 }
 
+async function assignNewCandidatesToClusters(params: {
+  engine: Engine;
+  clusters: Cluster[];
+  candidates: Candidate[];
+  newCandidates: Candidate[];
+  onProgress?: (usage: EngineUsage | null) => void;
+}): Promise<{ clusters: Cluster[]; usage: EngineUsage | null; calls: number } | null> {
+  if (params.newCandidates.length === 0) return null;
+  const clusterSummaries = params.clusters.map((cluster) => ({
+    clusterId: cluster.clusterId,
+    recommendedOutput: cluster.recommendedOutput,
+    canonical: cluster.canonical,
+    evidence: cluster.evidence.slice(0, 2).map((e) => e.excerpt)
+  }));
+  const candidateSummaries = params.newCandidates.map((candidate) => ({
+    candidateId: candidate.candidateId,
+    classification: candidate.classification,
+    title: candidate.title,
+    description: candidate.description,
+    intent: candidate.intent,
+    triggerHints: candidate.triggerHints,
+    inputs: candidate.inputs,
+    outputs: candidate.outputs,
+    limitations: candidate.limitations,
+    evidence: candidate.supportingSessions
+      .slice(0, 2)
+      .flatMap((s) => s.evidenceQuotes || [])
+      .slice(0, 2)
+  }));
+
+  const prompt = renderPromptFile("assign_candidates.md", {
+    EXISTING_CLUSTERS_JSON: JSON.stringify({ clusters: clusterSummaries }, null, 2),
+    NEW_CANDIDATES_JSON: JSON.stringify({ candidates: candidateSummaries }, null, 2)
+  });
+  const run = await params.engine.run(prompt, { outputSchema: AssignCandidatesSchema });
+  params.onProgress?.(run.usage);
+  const parsed = parseJsonSafe(run.text) as AssignCandidatesResult;
+  validateOrThrow(AssignCandidatesSchema, parsed, "AssignCandidates");
+
+  const newIds = new Set(params.newCandidates.map((c) => c.candidateId));
+  const seen = new Set<string>();
+  const assignMap = new Map<string, string[]>();
+  let invalid = false;
+
+  for (const assign of parsed.assign) {
+    if (!newIds.has(assign.candidateId)) {
+      invalid = true;
+      continue;
+    }
+    if (seen.has(assign.candidateId)) {
+      invalid = true;
+      continue;
+    }
+    const target = params.clusters.find((c) => c.clusterId === assign.clusterId);
+    if (!target) {
+      invalid = true;
+      continue;
+    }
+    seen.add(assign.candidateId);
+    const list = assignMap.get(assign.clusterId) || [];
+    list.push(assign.candidateId);
+    assignMap.set(assign.clusterId, list);
+  }
+
+  const newClusterDrafts = parsed.newClusters || [];
+  for (const draft of newClusterDrafts) {
+    const memberIds = Array.from(new Set(draft.memberCandidateIds));
+    if (memberIds.length === 0) {
+      invalid = true;
+      continue;
+    }
+    for (const id of memberIds) {
+      if (!newIds.has(id) || seen.has(id)) {
+        invalid = true;
+        continue;
+      }
+    }
+    for (const id of memberIds) seen.add(id);
+  }
+
+  if (invalid || seen.size !== newIds.size) return null;
+
+  const candidatesById = new Map(params.candidates.map((c) => [c.candidateId, c]));
+  const clustersById = new Map(params.clusters.map((c) => [c.clusterId, c]));
+
+  for (const [clusterId, memberIds] of assignMap) {
+    const base = clustersById.get(clusterId);
+    if (!base) continue;
+    const combined = Array.from(new Set([...base.memberCandidateIds, ...memberIds]));
+    const updated = buildClusterFromCandidates({
+      canonical: base.canonical,
+      recommendedOutput: base.recommendedOutput,
+      memberCandidateIds: combined,
+      candidatesById,
+      clusterId: base.clusterId
+    });
+    clustersById.set(clusterId, updated);
+  }
+
+  for (const draft of newClusterDrafts) {
+    const cluster = buildClusterFromCandidates({
+      canonical: draft.canonical,
+      recommendedOutput: draft.recommendedOutput,
+      memberCandidateIds: draft.memberCandidateIds,
+      candidatesById
+    });
+    clustersById.set(cluster.clusterId, cluster);
+  }
+
+  return {
+    clusters: Array.from(clustersById.values()),
+    usage: run.usage,
+    calls: 1
+  };
+}
+
 async function buildCodexClusters(
   options: any,
   reporter?: Reporter,
@@ -868,6 +1153,61 @@ async function buildCodexClusters(
       reduceCalls: 0,
       reduceUsage: null
     };
+  }
+
+  const existingClusters = index
+    ? cache.listClusters().filter((c) => !index.clusterIds?.length || index.clusterIds.includes(c.clusterId))
+    : [];
+  const deltaThreshold = parseDeltaThreshold(options.reduceDeltaThreshold);
+  if (existingClusters.length && deltaThreshold > 0 && index?.optionsHash === optionsHash) {
+    const existingCandidateIds = new Set(existingClusters.flatMap((c) => c.memberCandidateIds));
+    const currentCandidateIds = new Set(candidates.map((c) => c.candidateId));
+    let removedCount = 0;
+    for (const id of existingCandidateIds) {
+      if (!currentCandidateIds.has(id)) removedCount += 1;
+    }
+    const newCandidates = candidates.filter((c) => !existingCandidateIds.has(c.candidateId));
+    const newRatio = candidates.length ? newCandidates.length / candidates.length : 0;
+    if (removedCount === 0 && newCandidates.length > 0 && newRatio <= deltaThreshold) {
+      const spinner = reporter?.startSpinner("Assigning new candidates");
+      const reduceSpec = getModelSpec(options, "reduce");
+      const engine = createEngine(options, reduceSpec);
+      try {
+        const delta = await assignNewCandidatesToClusters({
+          engine,
+          clusters: existingClusters,
+          candidates,
+          newCandidates,
+          onProgress: (usage) => {
+            if (!usage) return;
+            const totals = usageTokenTotals(usage);
+            spinner?.update(`Assigning new candidates (tokens ${formatCompact(totals.total)})`);
+          }
+        });
+        if (delta) {
+          spinner?.succeed(`Assigned ${newCandidates.length} new candidates into ${delta.clusters.length} clusters.`);
+          for (const cluster of delta.clusters) cache.writeCluster(cluster);
+          cache.writeClustersIndex({
+            schemaVersion: 1,
+            createdAt: index?.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            candidateIdsHash,
+            optionsHash,
+            clusterIds: delta.clusters.map((c) => c.clusterId)
+          });
+          return {
+            ...result,
+            clusters: delta.clusters,
+            clustersUpToDate: false,
+            reduceCalls: delta.calls,
+            reduceUsage: delta.usage
+          };
+        }
+        spinner?.fail("Delta assignment incomplete; falling back to full reduce.");
+      } catch (err) {
+        spinner?.fail("Delta assignment failed; falling back to full reduce.");
+      }
+    }
   }
 
   const spinner = reporter?.startSpinner(label);
@@ -909,6 +1249,43 @@ async function buildCodexClusters(
   };
 }
 
+async function refineClusterDecisions(params: {
+  options: any;
+  reporter: Reporter;
+  decisions: ClusterDecision[];
+  clusters: Cluster[];
+}): Promise<void> {
+  const targets = params.decisions.filter((d) => d.refineNote && d.outputType !== "skip");
+  if (targets.length === 0) return;
+  if (params.options.dryRun) {
+    params.reporter.info("[dry-run] Skipping name/description refinement.");
+    return;
+  }
+  const generateSpec = getModelSpec(params.options, "generate");
+  const engine = createEngine(params.options, generateSpec);
+  for (const decision of targets) {
+    const cluster = params.clusters.find((c) => c.clusterId === decision.clusterId);
+    if (!cluster) continue;
+    const payload = {
+      recommendedOutput: cluster.recommendedOutput,
+      canonical: cluster.canonical,
+      evidence: cluster.evidence.slice(0, 2).map((e) => e.excerpt)
+    };
+    const prompt = renderPromptFile("refine_cluster.md", {
+      CLUSTER_JSON: JSON.stringify(payload, null, 2),
+      REFINE_NOTE: decision.refineNote || ""
+    });
+    const run = await engine.run(prompt, { outputSchema: RefineClusterSchema });
+    const parsed = parseJsonSafe(run.text) as RefineClusterResult;
+    validateOrThrow(RefineClusterSchema, parsed, "RefineCluster");
+    const nextName = oneLine(parsed.name);
+    const nextDesc = oneLine(parsed.description);
+    if (nextName) decision.name = nextName;
+    if (nextDesc) decision.description = nextDesc;
+    params.reporter.info(`Refined: ${cluster.canonical.title} -> ${decision.name}`);
+  }
+}
+
 async function reviewAndGenerateFromClusters(params: {
   options: any;
   reporter: Reporter;
@@ -927,7 +1304,13 @@ async function reviewAndGenerateFromClusters(params: {
 
   let decisions: ClusterDecision[];
   if (params.options.install === "interactive") {
-    const selected = await runInteractiveSelection(clusters);
+    const skillMetadata = await gatherSkillMetadata(params.codexHome);
+    const similarSkills = buildSimilarSkillsIndex(clusters, skillMetadata);
+    const priorUiState = params.cache.readUiState<{ decisions?: ClusterDecision[] }>();
+    const preselectedIds = priorUiState?.decisions
+      ?.filter((d) => d.outputType !== "skip")
+      .map((d) => d.clusterId) || [];
+    const selected = await runInteractiveSelectionWithContext({ clusters, similarSkills, preselectedIds });
     if (selected == null) {
       params.reporter.info("Review canceled.");
       return;
@@ -966,6 +1349,13 @@ async function reviewAndGenerateFromClusters(params: {
 
   const paths = getCodexPaths(params.codexHome);
   const repoSkillsDir = path.join(process.cwd(), ".codex", "skills");
+
+  await refineClusterDecisions({
+    options: params.options,
+    reporter: params.reporter,
+    decisions,
+    clusters
+  });
   params.cache.writeUiState({ decisions, savedAt: new Date().toISOString() });
 
   const evaluationResults: any[] = [];

@@ -18,7 +18,7 @@
 
    * **Codex skills**: saved as `SKILL.md` bundles under `.codex/skills/<skill-name>/` (repo-scoped) or `~/.codex/skills/<skill-name>/` (user-scoped).
    * **Codex custom prompts**: saved as Markdown files under `~/.codex/prompts/` (user-only, invoked explicitly as slash commands).
-6. Uses **Codex locally** via the official TypeScript **Codex SDK** to do the heavy summarization + skill drafting, using your existing Codex authentication and **stage-specific model specs** (mining default `gpt-5.1-mini-medium`; reduce/generate/eval default `gpt-5.2-medium`).
+6. Uses **Codex locally** via the official TypeScript **Codex SDK** to do the heavy summarization + skill drafting, using your existing Codex authentication and **stage-specific model specs** (mining default `gpt-5.1-codex-mini-medium`; reduce default `gpt-5.1-codex-mini-medium`; generate/eval default `gpt-5.2-medium`).
 7. Implements **incremental caching** so reruns only process new/changed session logs.
 
 ---
@@ -110,12 +110,12 @@ Custom prompts:
 
 CodexSkillExtractor uses **stage-specific model specs** of the form:
 
-`<model>-<reasoning>` (e.g. `gpt-5.2-medium`, `gpt-5.1-mini-medium`)
+`<model>-<reasoning>` (e.g. `gpt-5.2-medium`, `gpt-5.1-codex-mini-medium`)
 
 Default stage specs:
 
-* mining (map/refine): `gpt-5.1-mini-medium`
-* reduce (clustering): `gpt-5.2-medium`
+* mining (map/refine): `gpt-5.1-codex-mini-medium`
+* reduce (clustering): `gpt-5.1-codex-mini-medium`
 * generate (SKILL.md): `gpt-5.2-medium`
 * evaluation (optional): `gpt-5.2-medium`
 
@@ -545,10 +545,11 @@ This should remain the **primary** path for typical usage, while other subcomman
 * `--codex-home <path>`: override `~/.codex`
 * `--years 2025,2026`: override the year filter
 * `--since YYYY-MM-DD` / `--until YYYY-MM-DD`: finer filters (optional feature)
-* `--mine <model-effort>`: mining (map/refine), default `gpt-5.1-mini-medium`
-* `--reduce <model-effort>`: clustering, default `gpt-5.2-medium`
+* `--mine <model-effort>`: mining (map/refine), default `gpt-5.1-codex-mini-medium`
+* `--reduce <model-effort>`: clustering, default `gpt-5.1-codex-mini-medium`
 * `--generate <model-effort>`: SKILL.md generation, default `gpt-5.2-medium`
 * `--evaluate-model <model-effort>`: evaluation model (when `--evaluate`), default `gpt-5.2-medium`
+* `--reduce-delta-threshold <ratio>`: max fraction of new candidates to assign into existing clusters before full reduce (0 disables)
 * `--dry-run`: generate a report, don’t write skills
 * `--out <dir>`: write generated skill artifacts somewhere else first
 * `--install repo|user|none`: default interactive
@@ -1047,8 +1048,8 @@ Recommended default: use the official TypeScript **Codex SDK** (`@openai/codex-s
 
 Implement **stage-specific** model specs in your CLI:
 
-* `--mine <spec>` (map/refine), default `gpt-5.1-mini-medium`
-* `--reduce <spec>` (clustering), default `gpt-5.2-medium`
+* `--mine <spec>` (map/refine), default `gpt-5.1-codex-mini-medium`
+* `--reduce <spec>` (clustering), default `gpt-5.1-codex-mini-medium`
 * `--generate <spec>` (SKILL.md), default `gpt-5.2-medium`
 * `--evaluate-model <spec>` (evaluation), default `gpt-5.2-medium`
 
@@ -1179,6 +1180,8 @@ In the terminal:
 
   * choose output type (skill vs prompt)
   * edit name and description
+  * optionally refine name/description via short instruction (LLM rewrite)
+  * surface similar existing skills (name/description match) to avoid duplicates
   * edit trigger phrasing
   * choose install location (repo vs user)
   * choose whether to include scripts/assets
@@ -1242,7 +1245,7 @@ CodexSkillExtractor should generate skills that:
 Use a Codex-assisted generation mode that follows the official **skill-creator** guidance:
 
 * load `~/.codex/skills/.system/skill-creator/SKILL.md` as a rubric
-* use a **separate** model/effort for artifact drafting vs mining (e.g. mining: `gpt-5.1-mini-medium`; generation: `gpt-5.2-medium` or higher)
+* use a **separate** model/effort for artifact drafting vs mining (e.g. mining: `gpt-5.1-codex-mini-medium`; generation: `gpt-5.2-medium` or higher)
 * generate `SKILL.md` only after explicit user selection/approval in the review UI
 
 ### 8.4 Provenance metadata (recommended)
