@@ -595,7 +595,11 @@ function createEngine(options: any, spec: ModelSpec): Engine {
   const config = {
     model: spec.model,
     reasoningEffort: spec.reasoningEffort,
-    sdkCodexHome
+    sdkCodexHome,
+    // The extractor doesn't need a git repo, but Codex will refuse to run in "untrusted" dirs
+    // unless skipGitRepoCheck is set (otherwise we can hit a misleading write EPIPE).
+    skipGitRepoCheck: true,
+    workingDirectory: process.cwd()
   } as const;
   return new SdkEngine(config);
 }
@@ -627,7 +631,15 @@ function formatPacketRate(rate: number): string {
 }
 
 function formatUserFacingError(err: unknown): string {
+  const code = err && typeof err === "object" && "code" in err ? (err as any).code : undefined;
   const raw = err instanceof Error ? err.message : String(err);
+  if (code === "EPIPE" || /write EPIPE/i.test(raw)) {
+    return [
+      "Codex subprocess closed early (EPIPE).",
+      "This is often caused by running Codex outside a trusted directory (not a git repo).",
+      "Workaround: run `codex-skill-extractor` from inside any git repo.",
+    ].join(" ");
+  }
   if (/401/.test(raw) || /unauthorized/i.test(raw)) {
     return [
       "Codex request failed (401 Unauthorized).",

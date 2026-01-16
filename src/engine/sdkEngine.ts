@@ -22,7 +22,9 @@ export class SdkEngine implements Engine {
     const client = new Codex();
     return client.startThread({
       model: this.config.model,
-      modelReasoningEffort: this.config.reasoningEffort
+      modelReasoningEffort: this.config.reasoningEffort,
+      workingDirectory: this.config.workingDirectory,
+      skipGitRepoCheck: this.config.skipGitRepoCheck
     });
   }
 

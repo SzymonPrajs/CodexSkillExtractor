@@ -1,6 +1,6 @@
 {
   "name": "codex-skill-extractor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Turn your Codex session history into reusable skills and custom prompts.",
   "private": false,
   "type": "module",

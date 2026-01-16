@@ -2,6 +2,8 @@ export type EngineConfig = {
   model: string;
   reasoningEffort: "minimal" | "low" | "medium" | "high" | "xhigh";
   sdkCodexHome?: string;
+  workingDirectory?: string;
+  skipGitRepoCheck?: boolean;
 };
 
 export type EngineUsage = {
