@@ -35,7 +35,18 @@ import type { Candidate, SessionDigest, SessionSynopsis, CorpusPacket, Cluster }
 import type { Manifest } from "./cache/types.js";
 import type { ScanResult, ScanStats } from "./scan/scan.js";
 
-const VERSION = "0.1.0";
+function readPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(new URL("../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim()) return parsed.version.trim();
+  } catch {
+    // fall through
+  }
+  return "0.0.0";
+}
+
+const VERSION = readPackageVersion();
 
 const cli = cac("codex-skill-extractor");
 

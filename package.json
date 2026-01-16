@@ -1,11 +1,11 @@
 {
   "name": "codex-skill-extractor",
   "version": "0.1.0",
+  "description": "Turn your Codex session history into reusable skills and custom prompts.",
   "private": false,
   "type": "module",
   "bin": {
-    "codex-skill-extractor": "dist/cli.js",
-    "extract_codex_skills": "dist/cli.js"
+    "codex-skill-extractor": "dist/cli.js"
   },
   "files": [
     "dist/**",
@@ -14,6 +14,7 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "dev": "tsx src/cli.ts",
     "lint": "echo \"(no lint configured)\"",
