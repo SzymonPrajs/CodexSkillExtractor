@@ -42,9 +42,5 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "./"
-  }
+  "license": "MIT"
 }
